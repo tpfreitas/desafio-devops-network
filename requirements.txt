@@ -1,0 +1,5 @@
+netmiko==4.8.0
+streamlit==1.68.0
+python-dotenv==1.2.4
+requests==2.34.2
+pytest==9.2.0
