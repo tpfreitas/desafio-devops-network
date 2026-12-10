@@ -20,6 +20,8 @@ class SwitchConfig:
     device_type: str = "cisco_ios"
     mgmt_vlan_id: int = 99
     webhook_url: str = ""
+    tftp_server: str = ""
+    tftp_port: int = 69
 
     @classmethod
     def from_env(cls) -> "SwitchConfig":
@@ -32,6 +34,8 @@ class SwitchConfig:
             device_type=os.getenv("SWITCH_DEVICE_TYPE", "cisco_ios"),
             mgmt_vlan_id=int(os.getenv("MGMT_VLAN_ID", "99")),
             webhook_url=os.getenv("ALERT_WEBHOOK_URL", "").strip(),
+            tftp_server=os.getenv("TFTP_SERVER_IP", "").strip(),
+            tftp_port=int(os.getenv("TFTP_PORT", "69")),
         )
 
     def to_netmiko_params(self) -> dict:

@@ -36,6 +36,12 @@ def get_client_from_sidebar() -> CiscoSwitchClient:
             value=defaults.webhook_url,
             placeholder="https://discord.com/api/webhooks/...",
         )
+        tftp_server = st.text_input(
+            "Servidor TFTP padrao (opcional)",
+            value=defaults.tftp_server,
+            placeholder="Ex: 10.77.77.1 ou 192.168.1.10",
+        )
+        tftp_port = st.number_input("Porta TFTP", min_value=1, max_value=65535, value=defaults.tftp_port)
 
     cfg = SwitchConfig(
         host=host.strip(),
@@ -45,6 +51,8 @@ def get_client_from_sidebar() -> CiscoSwitchClient:
         secret=secret,
         mgmt_vlan_id=int(mgmt_vlan),
         webhook_url=webhook_url.strip(),
+        tftp_server=tftp_server.strip(),
+        tftp_port=int(tftp_port),
     )
     return CiscoSwitchClient(cfg)
 
@@ -96,7 +104,7 @@ def main() -> None:
             st.write("Nenhum dado carregado ainda.")
 
         st.divider()
-        st.subheader("Backup manual e comparacao")
+        st.subheader("Backup manual, envio TFTP e comparacao")
         if st.button("Gerar Backup Agora"):
             try:
                 with st.spinner("Salvando running-config..."):
@@ -106,8 +114,63 @@ def main() -> None:
                 st.error(str(exc))
 
         backup_files = sorted(BACKUPS_DIR.glob("*.cfg"), reverse=True)
+        names = [p.name for p in backup_files]
+
+        with st.expander("Enviar backup para servidor TFTP"):
+            with st.form("form_tftp_backup"):
+                tftp_ip = st.text_input(
+                    "IP do servidor TFTP",
+                    value=client.config.tftp_server,
+                    placeholder="Ex: 10.77.77.1",
+                )
+                tftp_mode = st.radio(
+                    "Metodo de envio",
+                    [
+                        "Pela Aplicacao Python (arquivo salvo em backups/)",
+                        "Direto do Switch (copy running-config tftp:)",
+                    ],
+                    help="No Cisco IOS-XE em modo seguro, o comando TFTP direto no switch pode ser bloqueado; o modo Aplicacao Python envia o arquivo .cfg salvo via SSH.",
+                )
+                selected_for_tftp = st.selectbox(
+                    "Arquivo local (usado no modo Aplicacao)",
+                    names if names else ["(gere um backup local primeiro)"],
+                )
+                remote_name = st.text_input(
+                    "Nome do arquivo no servidor TFTP (opcional)",
+                    placeholder="Deixe vazio para usar o nome automatico",
+                )
+                sub_tftp = st.form_submit_button("Enviar Backup para TFTP")
+
+            if sub_tftp:
+                try:
+                    if tftp_mode.startswith("Direto do Switch"):
+                        with st.spinner("Executando copy running-config tftp no switch..."):
+                            res_tftp = client.send_backup_to_tftp_from_switch(
+                                tftp_server=tftp_ip,
+                                remote_filename=remote_name,
+                            )
+                        st.success(
+                            f"Backup '{res_tftp['filename']}' enviado direto do switch para TFTP {res_tftp['server']}."
+                        )
+                    else:
+                        if not names:
+                            st.warning("Nenhum backup local encontrado. Clique em 'Gerar Backup Agora' antes.")
+                        else:
+                            with st.spinner("Enviando arquivo via TFTP..."):
+                                res_tftp = client.send_backup_file_to_tftp(
+                                    backup_path=BACKUPS_DIR / selected_for_tftp,
+                                    tftp_server=tftp_ip,
+                                    tftp_port=client.config.tftp_port,
+                                    remote_filename=remote_name,
+                                )
+                            st.success(
+                                f"Backup '{res_tftp['filename']}' ({res_tftp['bytes']} bytes) enviado para TFTP "
+                                f"{res_tftp['server']}:{res_tftp['port']}."
+                            )
+                except SwitchAutomationError as exc:
+                    st.error(str(exc))
+
         if backup_files:
-            names = [p.name for p in backup_files]
             selected = st.selectbox("Visualizar arquivo de backup", names)
             selected_path = BACKUPS_DIR / selected
             content = selected_path.read_text(encoding="utf-8")

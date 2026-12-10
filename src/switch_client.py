@@ -7,6 +7,7 @@ from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutExc
 
 from src.alerts import notify_event
 from src.config import BACKUPS_DIR, SwitchConfig
+from src.tftp_client import TftpUploadError, upload_file_tftp
 from src.validators import (
     parse_hostname,
     parse_ip_int_brief,
@@ -43,6 +44,8 @@ class CiscoSwitchClient:
             msg = f"Timeout ao conectar em {self.config.host}:{self.config.port}: {exc}"
             notify_event("ERROR", "ssh_timeout", msg, webhook_url=self.config.webhook_url)
             raise SwitchAutomationError(msg) from exc
+        except SwitchAutomationError:
+            raise
         except Exception as exc:
             msg = f"Erro de comunicacao com o switch: {exc}"
             notify_event("ERROR", "ssh_error", msg, webhook_url=self.config.webhook_url)
@@ -271,4 +274,98 @@ class CiscoSwitchClient:
             "backup_path": str(backup_path),
             "cli_output": cli_output,
             "validated": True,
+        }
+
+    def send_backup_to_tftp_from_switch(
+        self,
+        tftp_server: str,
+        remote_filename: str = "",
+    ) -> dict:
+        server = tftp_server.strip()
+        if not server:
+            raise SwitchAutomationError("Informe o IP ou hostname do servidor TFTP.")
+
+        with self._connect() as conn:
+            backup_path, hostname = self._save_backup_from_conn(conn, tag="tftp")
+            filename = remote_filename.strip() or backup_path.name
+
+            cmd = f"copy running-config tftp://{server}/{filename}"
+            output = conn.send_command_timing(cmd, read_timeout=20)
+            for _ in range(3):
+                if "Address or name of remote host" in output or "Destination filename" in output:
+                    output += conn.send_command_timing("\n", read_timeout=20)
+                else:
+                    break
+
+        if "bytes copied" not in output.lower():
+            extra = ""
+            if "insecure configurations are not permitted" in output.lower():
+                extra = " (Dica: este IOS-XE bloqueia TFTP direto em modo seguro; use o modo 'Pela Aplicacao Python' ou habilite 'system mode insecure' no switch.)"
+            msg = f"Falha ao enviar backup do switch para TFTP ({server}): {output.strip()}{extra}"
+            notify_event(
+                "ERROR",
+                "backup_tftp_switch",
+                msg,
+                details={"server": server, "filename": filename},
+                webhook_url=self.config.webhook_url,
+            )
+            raise SwitchAutomationError(msg)
+
+        msg = f"Backup '{filename}' enviado direto do switch {hostname} para TFTP {server}."
+        notify_event(
+            "INFO",
+            "backup_tftp_switch",
+            msg,
+            details={"server": server, "filename": filename, "local_backup": str(backup_path)},
+            webhook_url=self.config.webhook_url,
+        )
+        return {
+            "mode": "switch",
+            "server": server,
+            "filename": filename,
+            "local_backup": str(backup_path),
+            "cli_output": output,
+        }
+
+    def send_backup_file_to_tftp(
+        self,
+        backup_path: Path,
+        tftp_server: str,
+        tftp_port: int = 69,
+        remote_filename: str = "",
+    ) -> dict:
+        server = tftp_server.strip()
+        filename = remote_filename.strip() or backup_path.name
+        try:
+            sent_bytes = upload_file_tftp(
+                backup_path,
+                server_ip=server,
+                port=int(tftp_port),
+                remote_filename=filename,
+            )
+        except TftpUploadError as exc:
+            msg = str(exc)
+            notify_event(
+                "ERROR",
+                "backup_tftp_app",
+                msg,
+                details={"server": server, "port": tftp_port, "filename": filename},
+                webhook_url=self.config.webhook_url,
+            )
+            raise SwitchAutomationError(msg) from exc
+
+        msg = f"Backup '{filename}' ({sent_bytes} bytes) enviado pela aplicacao para TFTP {server}:{tftp_port}."
+        notify_event(
+            "INFO",
+            "backup_tftp_app",
+            msg,
+            details={"server": server, "port": tftp_port, "filename": filename, "bytes": sent_bytes},
+            webhook_url=self.config.webhook_url,
+        )
+        return {
+            "mode": "app",
+            "server": server,
+            "port": int(tftp_port),
+            "filename": filename,
+            "bytes": sent_bytes,
         }

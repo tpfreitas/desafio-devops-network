@@ -16,12 +16,14 @@ desafio-devops-network/
 ├── src/
 │   ├── app.py                      # Interface Web em Streamlit
 │   ├── switch_client.py            # Conexão SSH (Netmiko), backup, aplicação e validação
+│   ├── tftp_client.py              # Cliente TFTP (RFC 1350) para envio de backups
 │   ├── validators.py               # Regras de validação e parsers de saída Cisco IOS
 │   ├── alerts.py                   # Log em arquivo, histórico JSONL e webhook opcional
 │   └── config.py                   # Leitura de configurações via .env
 ├── tests/
 │   ├── test_validations.py         # Testes unitários dos validadores e parsers
-│   └── test_alerts.py              # Testes unitários do módulo de alertas
+│   ├── test_alerts.py              # Testes unitários do módulo de alertas
+│   └── test_tftp.py                # Testes unitários do envio de backup via TFTP
 ├── backups/                        # Backups .cfg gerados antes de cada alteração
 ├── logs/                           # Logs locais (automacao.log e eventos.jsonl)
 ├── .env.example                    # Modelo de variáveis de ambiente
@@ -72,6 +74,8 @@ SWITCH_PASSWORD=sua_senha
 SWITCH_SECRET=sua_senha_enable
 MGMT_VLAN_ID=99
 ALERT_WEBHOOK_URL=
+TFTP_SERVER_IP=
+TFTP_PORT=69
 ```
 
 ### 3. Iniciar a interface Web
@@ -94,7 +98,7 @@ pytest -v
 
 - **Alteração de Hostname:** valida o padrão de nomenclatura Cisco IOS, gera backup prévio, aplica `hostname`, atualiza o prompt esperado pelo Netmiko, salva em NVRAM (`write memory`) e confirma via `show running-config`.
 - **Gerenciamento de VLANs:** cria/edita VLANs (ID `2–4094`, exceto VLANs reservadas do sistema) com associação opcional de porta em modo `access`, além de permitir remoção com bloqueio de segurança para a VLAN de gerência (`99`) e proteção da porta de uplink SSH (`Ethernet0/0`).
-- **Backup e Comparação:** salva `running-config` automaticamente antes de qualquer mudança em `backups/` e permite visualizar, baixar e comparar diferenças (`diff`) entre dois backups pela interface.
+- **Backup e Comparação:** salva `running-config` automaticamente antes de qualquer mudança em `backups/` e permite visualizar, baixar, comparar diferenças (`diff`) entre dois backups e enviar o backup para um **servidor TFTP** (tanto direto pelo switch via `copy running-config tftp:` quanto pela aplicação Python em UDP/69).
 - **Validação e Alertas:** toda operação gera evento com timestamp em `logs/automacao.log` e `logs/eventos.jsonl` (exibido na aba **Alertas e Logs**) e, se `ALERT_WEBHOOK_URL` estiver preenchido, envia notificação HTTP POST em formato compatível com Slack/Discord.
 
 ---
