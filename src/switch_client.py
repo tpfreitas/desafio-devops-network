@@ -102,7 +102,8 @@ class CiscoSwitchClient:
 
         with self._connect() as conn:
             backup_path, old_hostname = self._save_backup_from_conn(conn, tag="pre_hostname")
-            output = conn.send_config_set([f"hostname {new_hostname}"])
+            output = conn.send_config_set([f"hostname {new_hostname}"], cmd_verify=False)
+            conn.set_base_prompt()
             conn.save_config()
 
             check_out = conn.send_command("show running-config | include ^hostname")
