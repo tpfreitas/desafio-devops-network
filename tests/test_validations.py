@@ -78,7 +78,7 @@ VLAN Name                             Status    Ports
 def test_parse_vlan_brief_rejeita_vazio_ou_invalido():
     with pytest.raises(ValueError, match="vazia"):
         parse_vlan_brief("")
-    with pytest.raises(ValueError, match="estrutura válida"):
+    with pytest.raises(ValueError, match="incompleta"):
         parse_vlan_brief("texto qualquer sem tabela")
     with pytest.raises(ValueError, match="erro"):
         parse_vlan_brief("% Invalid input detected at '^' marker.")
@@ -196,3 +196,25 @@ def test_sanitize_config_text():
     assert "$9$xyz789" not in clean
     assert "enable secret <REDACTED>" in clean
     assert "username admin privilege 15 secret <REDACTED>" in clean
+
+
+def test_r06_rejeicao_ids_fracionarios_booleanos_nulos_e_duplicados():
+    from src.validators import parse_strict_vlan_id
+
+    for bad_val in [10.9, 10.1, -1, 0, 4095, None, True, False, "abc", "10.9", " 10.1 "]:
+        assert validate_vlan_id(bad_val)[0] is False, f"Valor deveria ser rejeitado: {bad_val!r}"
+        if isinstance(bad_val, bool) or not isinstance(bad_val, int):
+            with pytest.raises(ValueError):
+                parse_strict_vlan_id(bad_val)
+
+    # Floats com parte decimal zero nao devem quebrar ou converter errado se rejeitados explicitamente:
+    with pytest.raises(ValueError, match="duplicada"):
+        validate_desired_config_data(
+            {
+                "hostname": "SWITCH_AUTOMACAO",
+                "vlans": [
+                    {"id": 10, "name": "VLAN_DADOS"},
+                    {"id": "10", "name": "VLAN_DUP"},
+                ],
+            }
+        )

@@ -75,3 +75,67 @@ def test_check_tcp_connectivity_porta_fechada_e_loss_parser():
     assert "Falha TCP" in msg
     assert mod.parse_ping_packet_loss("4 packets transmitted, 4 received, 0.0% packet loss") == 0.0
     assert mod.parse_ping_packet_loss("4 packets transmitted, 2 received, 50% packet loss") == 50.0
+
+
+def test_r07_rollback_fortigate_aciona_reversao_se_phase2_falhar_e_registra_status(monkeypatch):
+    mod = _load_module("docs/vpn-exemplos/vpn_automation_example.py", "vpn_auto")
+    fg_calls = []
+    alerts = []
+
+    def fake_fg_request(method, url, token, payload=None):
+        fg_calls.append((method, url))
+        if method == "POST" and "phase2-interface" in url:
+            raise RuntimeError("Falha simulada na Phase 2")
+        return {"status": "success"}
+
+    monkeypatch.setattr(mod, "_fg_request", fake_fg_request)
+    monkeypatch.setattr(
+        mod,
+        "send_alert",
+        lambda level, cid, msg, webhook_url="": alerts.append((level, msg)),
+    )
+    monkeypatch.setenv("FORTIGATE_HOST", "203.0.113.10")
+    monkeypatch.setenv("FORTIGATE_API_TOKEN", "fake-token")
+    monkeypatch.setenv("PALOALTO_HOST", "198.51.100.10")
+    monkeypatch.setenv("PALOALTO_API_KEY", "fake-key")
+    monkeypatch.setenv("VPN_PSK", "fake-psk")
+
+    with pytest.raises(RuntimeError, match="Phase 2"):
+        mod.main()
+
+    assert any(
+        m == "DELETE" and u.endswith("/vpn.ipsec/phase1-interface/VPN-MATRIZ-FILIAL")
+        for m, u in fg_calls
+    )
+    assert any(lvl == "WARNING" and "iniciado" in msg for lvl, msg in alerts)
+    assert any(lvl == "ERROR" and "rollback concluido" in msg for lvl, msg in alerts)
+
+
+def test_r13_paloalto_commit_sem_alteracoes_vs_inesperado_sem_job(monkeypatch):
+    mod = _load_module("docs/vpn-exemplos/vpn_automation_example.py", "vpn_auto")
+
+    class FakeResp:
+        def __init__(self, text):
+            self.text = text
+
+        def raise_for_status(self):
+            return None
+
+    # Caso 1: resposta legitima sem alteracoes pendentes
+    def fake_post_no_changes(url, data=None, timeout=10):
+        if data.get("type") == "config":
+            return FakeResp("<response status='success'/>")
+        return FakeResp("<response status='success'><msg>There are no changes to commit.</msg></response>")
+
+    monkeypatch.setattr(mod.requests, "post", fake_post_no_changes)
+    assert mod.configure_paloalto_and_commit("198.51.100.10", "key", mod.VPN_SPEC) == "NO_CHANGES"
+
+    # Caso 2: resposta inesperada sem identificador de job nao pode retornar sucesso
+    def fake_post_unexpected(url, data=None, timeout=10):
+        if data.get("type") == "config":
+            return FakeResp("<response status='success'/>")
+        return FakeResp("<response status='success'><result/></response>")
+
+    monkeypatch.setattr(mod.requests, "post", fake_post_unexpected)
+    with pytest.raises(RuntimeError, match="sem identificador de job"):
+        mod.configure_paloalto_and_commit("198.51.100.10", "key", mod.VPN_SPEC)

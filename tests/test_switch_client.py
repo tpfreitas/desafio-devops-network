@@ -284,7 +284,7 @@ def test_remocao_vlan_rejeita_leitura_vazia_e_falha_parcial(isolated_client, mon
     conn_drop = FakeNetmikoConn(
         responses={
             "show running-config | include ^hostname": "hostname SWITCH_AUTOMACAO",
-            "show vlan brief": "VLAN Name Status Ports\n---- ---- ---- ----\n50 VLAN_SEGURANÇA active Et0/3\n99 GERENCIA active Et0/0\n",
+            "show vlan brief": "VLAN Name Status Ports\n---- ---- ---- ----\n1 default active Et0/1\n50 VLAN_SEGURANÇA active Et0/3\n99 GERENCIA active Et0/0\n",
             "show ip interface brief": INT_BRIEF_BASE,
             "show running-config": "!\nhostname SWITCH_AUTOMACAO\n!\nend\n",
         },
@@ -295,3 +295,186 @@ def test_remocao_vlan_rejeita_leitura_vazia_e_falha_parcial(isolated_client, mon
         client.remove_vlan(50)
     assert exc_info.value.stages["backup_created"] is True
     assert exc_info.value.stages["saved_startup"] is False
+
+
+def test_r01_integridade_manifesto_e_backup_publicado(tmp_path):
+    from src.config import BASE_DIR
+    from src.validators import verify_backup_manifest_pair
+
+    backups_dir = BASE_DIR / "backups"
+    cfg_path = backups_dir / "evidencia_04_SWITCH_AUTOMACAO_pos_homologacao.cfg"
+    manifest_path = backups_dir / "evidencia_04_SWITCH_AUTOMACAO_pos_homologacao.manifest.json"
+    assert cfg_path.is_file()
+    assert manifest_path.is_file()
+
+    ok, detail = verify_backup_manifest_pair(cfg_path, manifest_path)
+    assert ok is True, detail
+
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest_data.get("sanitized") is True
+    assert manifest_data["size_bytes"] == len(cfg_path.read_bytes())
+
+    # Qualquer divergencia no arquivo .cfg deve ser detectada
+    tampered_cfg = tmp_path / cfg_path.name
+    tampered_cfg.write_text("hostname HACKED\n", encoding="utf-8")
+    ok_bad, msg_bad = verify_backup_manifest_pair(tampered_cfg, manifest_path)
+    assert ok_bad is False
+    assert "Tamanho" in msg_bad or "SHA-256" in msg_bad
+
+
+def test_r02_idempotencia_diferencia_persistencia_divergente_e_nao_comprovada(isolated_client, monkeypatch):
+    client, _, _ = isolated_client
+
+    # Caso 1: Hostname ativo conforme, startup-config divergente -> NAO afirma persisted=True
+    conn_host_div = FakeNetmikoConn(
+        responses={
+            "show running-config | include ^hostname": "hostname SWITCH_AUTOMACAO",
+            "show vlan brief": "VLAN Name Status Ports\n---- ---- ---- ----\n1 default active Et0/1\n99 GERENCIA active Et0/0\n",
+            "show ip interface brief": INT_BRIEF_BASE,
+            "show startup-config | include ^hostname": "hostname SWITCH_ANTIGO",
+        }
+    )
+    monkeypatch.setattr(switch_client, "ConnectHandler", lambda **kw: conn_host_div)
+    res_host = client.configure_hostname("SWITCH_AUTOMACAO")
+    assert res_host["changed"] is False
+    assert res_host["operational_compliant"] is True
+    assert res_host["persisted"] is False
+    assert res_host["saved_startup"] is False
+    assert res_host["persistence_status"] == "divergente"
+    assert conn_host_div.save_called == 0
+
+    # Caso 2: VLAN ativa conforme + startup-config da porta conforme -> nao comprova vlan.dat sozinho
+    vlan_50 = (
+        "VLAN Name Status Ports\n"
+        "---- ---- ---- ----\n"
+        "1 default active Et0/1\n"
+        "50 VLAN_SEGURANCA active Et0/3\n"
+        "99 GERENCIA active Et0/0\n"
+    )
+    conn_vlan_partial = FakeNetmikoConn(
+        responses={
+            "show running-config | include ^hostname": "hostname SWITCH_AUTOMACAO",
+            "show vlan brief": vlan_50,
+            "show ip interface brief": INT_BRIEF_BASE,
+            "show startup-config | section interface Ethernet0/3": "interface Ethernet0/3\n switchport access vlan 50",
+        }
+    )
+    monkeypatch.setattr(switch_client, "ConnectHandler", lambda **kw: conn_vlan_partial)
+    res_vlan = client.configure_vlan(50, "VLAN_SEGURANCA", interface="Ethernet0/3")
+    assert res_vlan["changed"] is False
+    assert res_vlan["operational_compliant"] is True
+    assert res_vlan["persisted"] is False
+    assert res_vlan["persistence_status"] == "parcial_startup_confirmado_vlan_dat_nao_verificado"
+
+    # Caso 3: VLAN ativa conforme mas startup-config ilegivel/vazio -> nao_verificada
+    conn_vlan_unverified = FakeNetmikoConn(
+        responses={
+            "show running-config | include ^hostname": "hostname SWITCH_AUTOMACAO",
+            "show vlan brief": vlan_50,
+            "show ip interface brief": INT_BRIEF_BASE,
+            "show startup-config | section interface Ethernet0/3": "",
+            "show startup-config": "",
+        }
+    )
+    monkeypatch.setattr(switch_client, "ConnectHandler", lambda **kw: conn_vlan_unverified)
+    res_unverified = client.configure_vlan(50, "VLAN_SEGURANCA", interface="Ethernet0/3")
+    assert res_unverified["changed"] is False
+    assert res_unverified["operational_compliant"] is True
+    assert res_unverified["persisted"] is False
+    assert res_unverified["persistence_status"] == "nao_verificada"
+
+
+def test_r03_comparacao_exata_rejeita_vlan_100_e_interface_errada(isolated_client, monkeypatch):
+    from src.validators import check_interface_vlan_in_config
+
+    ok_100, _ = check_interface_vlan_in_config(
+        "interface Ethernet0/1\n switchport access vlan 100\n",
+        "Et0/1",
+        10,
+    )
+    assert ok_100 is False
+
+    ok_wrong_iface, _ = check_interface_vlan_in_config(
+        "interface Ethernet0/2\n switchport access vlan 10\n!\ninterface Ethernet0/1\n switchport mode access\n",
+        "Et0/1",
+        10,
+    )
+    assert ok_wrong_iface is False
+
+    client, _, _ = isolated_client
+    vlan_before = (
+        "VLAN Name Status Ports\n"
+        "---- ---- ---- ----\n"
+        "1 default active Et0/1\n"
+        "99 GERENCIA active Et0/0\n"
+    )
+    vlan_after = (
+        "VLAN Name Status Ports\n"
+        "---- ---- ---- ----\n"
+        "1 default active\n"
+        "10 VLAN_DADOS active Et0/1\n"
+        "99 GERENCIA active Et0/0\n"
+    )
+    applied = {"done": False}
+    conn_bad_startup = FakeNetmikoConn(
+        responses={
+            "show running-config | include ^hostname": "hostname SWITCH_AUTOMACAO",
+            "show vlan brief": lambda: vlan_after if applied["done"] else vlan_before,
+            "show ip interface brief": INT_BRIEF_BASE,
+            "show running-config": "!\nhostname SWITCH_AUTOMACAO\n!\nend\n",
+            "show startup-config | section interface Ethernet0/1": "interface Ethernet0/1\n switchport access vlan 100",
+        },
+        config_return=lambda cmds: applied.__setitem__("done", True) or "",
+        save_return="[OK]",
+    )
+    monkeypatch.setattr(switch_client, "ConnectHandler", lambda **kw: conn_bad_startup)
+    with pytest.raises(SwitchAutomationError, match="startup-config") as exc_info:
+        client.configure_vlan(10, "VLAN_DADOS", interface="Et0/1")
+    assert exc_info.value.stage == "persistence"
+
+
+def test_r04_leitura_truncada_e_remocao_inconclusiva_nao_gravam(isolated_client, monkeypatch):
+    client, _, _ = isolated_client
+
+    # Leitura truncada faltando VLAN de gerencia (99) deve falhar antes de aplicar ou confirmar
+    conn_truncated = FakeNetmikoConn(
+        responses={
+            "show running-config | include ^hostname": "hostname SWITCH_AUTOMACAO",
+            "show vlan brief": "VLAN Name Status Ports\n---- ---- ---- ----\n1 default active Et0/1\n",
+            "show ip interface brief": INT_BRIEF_BASE,
+        }
+    )
+    monkeypatch.setattr(switch_client, "ConnectHandler", lambda **kw: conn_truncated)
+    with pytest.raises(SwitchAutomationError, match="truncada"):
+        client.get_state()
+
+    # Remocao onde show vlan id 50 retorna resposta vazia/inconclusiva nao pode executar save_config
+    vlan_before = (
+        "VLAN Name Status Ports\n"
+        "---- ---- ---- ----\n"
+        "1 default active Et0/1\n"
+        "50 VLAN_SEGURANCA active Et0/3\n"
+        "99 GERENCIA active Et0/0\n"
+    )
+    vlan_after = (
+        "VLAN Name Status Ports\n"
+        "---- ---- ---- ----\n"
+        "1 default active Et0/1\n"
+        "99 GERENCIA active Et0/0\n"
+    )
+    removed = {"done": False}
+    conn_inconclusive = FakeNetmikoConn(
+        responses={
+            "show running-config | include ^hostname": "hostname SWITCH_AUTOMACAO",
+            "show vlan brief": lambda: vlan_after if removed["done"] else vlan_before,
+            "show ip interface brief": INT_BRIEF_BASE,
+            "show running-config": "!\nhostname SWITCH_AUTOMACAO\n!\nend\n",
+            "show vlan id 50": "",
+        },
+        config_return=lambda cmds: removed.__setitem__("done", True) or "",
+        save_return="[OK]",
+    )
+    monkeypatch.setattr(switch_client, "ConnectHandler", lambda **kw: conn_inconclusive)
+    with pytest.raises(SwitchAutomationError, match="inconclusiv"):
+        client.remove_vlan(50)
+    assert conn_inconclusive.save_called == 0
