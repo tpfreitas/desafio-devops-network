@@ -3,7 +3,7 @@
   "vlans": [
     {
       "id": 10,
-      "name": "DADOS_TI",
+      "name": "VLAN_DADOS",
       "ports": "Et0/1"
     },
     {
@@ -13,7 +13,7 @@
     },
     {
       "id": 50,
-      "name": "VLAN_SEGURANCA",
+      "name": "VLAN_SEGURANÇA",
       "ports": "Et0/3"
     },
     {
