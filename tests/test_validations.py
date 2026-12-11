@@ -1,4 +1,5 @@
 from src.validators import (
+    check_compliance,
     parse_hostname,
     parse_ip_int_brief,
     parse_vlan_brief,
@@ -11,14 +12,16 @@ from src.validators import (
 
 def test_validate_hostname_ok():
     assert validate_hostname("SW-CORE-01")[0] is True
+    assert validate_hostname("SWITCH_AUTOMACAO")[0] is True
     assert validate_hostname("IOU1")[0] is True
 
 
 def test_validate_hostname_invalido():
     assert validate_hostname("")[0] is False
     assert validate_hostname("1SW")[0] is False
-    assert validate_hostname("SW_01")[0] is False
+    assert validate_hostname("SW 01")[0] is False
     assert validate_hostname("SW-01-")[0] is False
+    assert validate_hostname("SW_01_")[0] is False
     assert validate_hostname("A" * 64)[0] is False
 
 
@@ -84,3 +87,42 @@ def test_short_interface_name():
     assert short_interface_name("Ethernet0/1") == "Et0/1"
     assert short_interface_name("GigabitEthernet1/0/2") == "Gi1/0/2"
     assert short_interface_name("Et0/2") == "Et0/2"
+
+
+def test_check_compliance_conforme():
+    state = {
+        "hostname": "SWITCH_AUTOMACAO",
+        "vlans": [
+            {"id": 1, "name": "default", "status": "active", "ports": ""},
+            {"id": 10, "name": "DADOS_TI", "status": "active", "ports": "Et0/1"},
+            {"id": 99, "name": "GERENCIA", "status": "active", "ports": "Et0/0"},
+        ],
+    }
+    expected_vlans = [
+        {"id": 10, "name": "DADOS_TI", "ports": ["Et0/1"]},
+        {"id": 99, "name": "GERENCIA", "ports": ["Et0/0"]},
+    ]
+    assert check_compliance(state, "SWITCH_AUTOMACAO", expected_vlans) == []
+
+
+def test_check_compliance_detecta_divergencias():
+    state = {
+        "hostname": "SW-LAB-01",
+        "vlans": [
+            {"id": 1, "name": "default", "status": "active", "ports": ""},
+            {"id": 10, "name": "NOME_ERRADO", "status": "active", "ports": ""},
+            {"id": 77, "name": "NAO_PADRAO", "status": "active", "ports": ""},
+            {"id": 99, "name": "GERENCIA", "status": "active", "ports": "Et0/0"},
+        ],
+    }
+    expected_vlans = [
+        {"id": 10, "name": "DADOS_TI", "ports": ["Et0/1"]},
+        {"id": 20, "name": "VLAN_VOZ", "ports": ["Et0/2"]},
+    ]
+    divs = check_compliance(state, "SWITCH_AUTOMACAO", expected_vlans)
+    itens = [d["item"] for d in divs]
+    assert "hostname" in itens
+    assert "VLAN 10 (Nome)" in itens
+    assert "VLAN 10 (Portas)" in itens
+    assert "VLAN 20" in itens
+    assert "VLAN 77" in itens

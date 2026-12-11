@@ -9,6 +9,7 @@ from src.alerts import notify_event
 from src.config import BACKUPS_DIR, SwitchConfig
 from src.tftp_client import TftpUploadError, upload_file_tftp
 from src.validators import (
+    check_compliance,
     parse_hostname,
     parse_ip_int_brief,
     parse_vlan_brief,
@@ -368,4 +369,41 @@ class CiscoSwitchClient:
             "port": int(tftp_port),
             "filename": filename,
             "bytes": sent_bytes,
+        }
+
+    def validate_compliance(
+        self,
+        expected_hostname: str,
+        expected_vlans: list[dict],
+        check_unexpected_vlans: bool = True,
+    ) -> dict:
+        state = self.get_state()
+        divergences = check_compliance(
+            current_state=state,
+            expected_hostname=expected_hostname,
+            expected_vlans=expected_vlans,
+            mgmt_vlan_id=self.config.mgmt_vlan_id,
+            check_unexpected_vlans=check_unexpected_vlans,
+        )
+
+        if divergences:
+            notify_event(
+                "WARNING",
+                "validacao_conformidade",
+                f"{len(divergences)} divergencia(s) detectada(s) no switch {state['hostname']}.",
+                details={"divergences": divergences},
+                webhook_url=self.config.webhook_url,
+            )
+        else:
+            notify_event(
+                "INFO",
+                "validacao_conformidade",
+                f"Switch {state['hostname']} em conformidade com a configuracao desejada.",
+                webhook_url=self.config.webhook_url,
+            )
+
+        return {
+            "compliant": len(divergences) == 0,
+            "state": state,
+            "divergences": divergences,
         }

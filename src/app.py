@@ -1,4 +1,5 @@
 import difflib
+import json
 import sys
 from pathlib import Path
 
@@ -9,9 +10,26 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src.alerts import read_recent_events
-from src.config import BACKUPS_DIR, SwitchConfig
+from src.config import BACKUPS_DIR, BASE_DIR, SwitchConfig
 from src.switch_client import CiscoSwitchClient, SwitchAutomationError
 from src.validators import RESERVED_VLANS
+
+DESIRED_CONFIG_PATH = BASE_DIR / "desired_config.json"
+
+
+def load_desired_config() -> dict:
+    if DESIRED_CONFIG_PATH.exists():
+        try:
+            return json.loads(DESIRED_CONFIG_PATH.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+    return {
+        "hostname": "SWITCH_AUTOMACAO",
+        "vlans": [
+            {"id": 10, "name": "DADOS_TI", "ports": "Et0/1"},
+            {"id": 99, "name": "GERENCIA", "ports": "Et0/0"},
+        ],
+    }
 
 st.set_page_config(page_title="Automacao Switch Cisco", layout="wide")
 
@@ -89,8 +107,8 @@ def main() -> None:
         col2.metric("Endereco SSH", f"{client.config.host}:{client.config.port}")
         col3.metric("Total de VLANs", len(state["vlans"]))
 
-    tab_estado, tab_hostname, tab_vlans, tab_logs = st.tabs(
-        ["Estado e Backups", "Alterar Hostname", "Gerenciar VLANs", "Alertas e Logs"]
+    tab_estado, tab_hostname, tab_vlans, tab_conformidade, tab_logs = st.tabs(
+        ["Estado e Backups", "Alterar Hostname", "Gerenciar VLANs", "Validar Conformidade", "Alertas e Logs"]
     )
 
     with tab_estado:
@@ -284,6 +302,92 @@ def main() -> None:
                     refresh_state(client)
                 except SwitchAutomationError as exc:
                     st.error(str(exc))
+
+    with tab_conformidade:
+        st.subheader("Validacao de Configuracao (Desejada vs. Switch Atual)")
+        st.caption(
+            "Compara o hostname e as VLANs atuais do switch com o padrao esperado e alerta configuracoes fora do padrao."
+        )
+        desired = load_desired_config()
+
+        exp_hostname = st.text_input(
+            "Hostname esperado",
+            value=desired.get("hostname", "SWITCH_AUTOMACAO"),
+            key="compliance_hostname",
+        )
+        st.write("VLANs esperadas no padrao:")
+        edited_vlans = st.data_editor(
+            desired.get("vlans", []),
+            num_rows="dynamic",
+            hide_index=True,
+            column_config={
+                "id": st.column_config.NumberColumn("ID VLAN", min_value=2, max_value=4094, step=1, required=True),
+                "name": st.column_config.TextColumn("Nome Esperado", max_chars=32, required=True),
+                "ports": st.column_config.TextColumn("Portas (opcional, ex: Et0/1)"),
+            },
+            key="compliance_vlans_editor",
+        )
+        check_extra = st.checkbox(
+            "Alertar se existirem VLANs extras fora do padrao no switch",
+            value=True,
+        )
+
+        c_save, c_check = st.columns(2)
+        if c_save.button("Salvar Padrao Desejado"):
+            clean_vlans = [
+                {
+                    "id": int(row["id"]),
+                    "name": str(row["name"]).strip(),
+                    "ports": str(row.get("ports") or "").strip(),
+                }
+                for row in edited_vlans
+                if row.get("id") and str(row.get("name") or "").strip()
+            ]
+            payload = {"hostname": exp_hostname.strip(), "vlans": clean_vlans}
+            DESIRED_CONFIG_PATH.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            st.success(f"Padrao salvo em {DESIRED_CONFIG_PATH.name}.")
+
+        if c_check.button("Verificar Divergencias no Switch", type="primary"):
+            clean_vlans = [
+                {
+                    "id": int(row["id"]),
+                    "name": str(row["name"]).strip(),
+                    "ports": str(row.get("ports") or "").strip(),
+                }
+                for row in edited_vlans
+                if row.get("id") and str(row.get("name") or "").strip()
+            ]
+            try:
+                with st.spinner("Comparando configuracao atual do switch com o padrao desejado..."):
+                    comp = client.validate_compliance(
+                        expected_hostname=exp_hostname,
+                        expected_vlans=clean_vlans,
+                        check_unexpected_vlans=check_extra,
+                    )
+                st.session_state["switch_state"] = comp["state"]
+                st.session_state["last_compliance"] = comp
+            except SwitchAutomationError as exc:
+                st.error(str(exc))
+
+        comp = st.session_state.get("last_compliance")
+        if comp:
+            if comp["compliant"]:
+                st.success(
+                    f"Configuracao em conformidade! O switch '{comp['state']['hostname']}' corresponde ao padrao desejado."
+                )
+            else:
+                divs = comp["divergences"]
+                st.error(
+                    f"ALERTA DE DIVERGENCIA: {len(divs)} configuracao(oes) fora do padrao encontrada(s) no switch!"
+                )
+                for d in divs:
+                    st.warning(
+                        f"**{d['item']}** — Esperado: `{d['esperado']}` | Encontrado: `{d['encontrado']}` ({d['detalhe']})"
+                    )
+                st.dataframe(divs, hide_index=True)
 
     with tab_logs:
         st.subheader("Historico de Alertas e Auditoria")

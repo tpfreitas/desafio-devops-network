@@ -8,3 +8,4 @@ backups/*.txt
 logs/*.log
 logs/*.jsonl
 .DS_Store
+.agents/

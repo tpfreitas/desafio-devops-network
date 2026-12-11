@@ -1,0 +1,25 @@
+{
+  "hostname": "SWITCH_AUTOMACAO",
+  "vlans": [
+    {
+      "id": 10,
+      "name": "DADOS_TI",
+      "ports": "Et0/1"
+    },
+    {
+      "id": 20,
+      "name": "VLAN_VOZ",
+      "ports": "Et0/2"
+    },
+    {
+      "id": 50,
+      "name": "VLAN_SEGURANCA",
+      "ports": "Et0/3"
+    },
+    {
+      "id": 99,
+      "name": "GERENCIA",
+      "ports": "Et0/0"
+    }
+  ]
+}

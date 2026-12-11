@@ -27,6 +27,7 @@ desafio-devops-network/
 ├── backups/                        # Backups .cfg gerados antes de cada alteração
 ├── logs/                           # Logs locais (automacao.log e eventos.jsonl)
 ├── .env.example                    # Modelo de variáveis de ambiente
+├── desired_config.json             # Padrão desejado (hostname e VLANs) para checagem de conformidade
 ├── pyproject.toml
 └── requirements.txt
 ```
@@ -99,7 +100,7 @@ pytest -v
 - **Alteração de Hostname:** valida o padrão de nomenclatura Cisco IOS, gera backup prévio, aplica `hostname`, atualiza o prompt esperado pelo Netmiko, salva em NVRAM (`write memory`) e confirma via `show running-config`.
 - **Gerenciamento de VLANs:** cria/edita VLANs (ID `2–4094`, exceto VLANs reservadas do sistema) com associação opcional de porta em modo `access`, além de permitir remoção com bloqueio de segurança para a VLAN de gerência (`99`) e proteção da porta de uplink SSH (`Ethernet0/0`).
 - **Backup e Comparação:** salva `running-config` automaticamente antes de qualquer mudança em `backups/` e permite visualizar, baixar, comparar diferenças (`diff`) entre dois backups e enviar o backup para um **servidor TFTP** (tanto direto pelo switch via `copy running-config tftp:` quanto pela aplicação Python em UDP/69).
-- **Validação e Alertas:** toda operação gera evento com timestamp em `logs/automacao.log` e `logs/eventos.jsonl` (exibido na aba **Alertas e Logs**) e, se `ALERT_WEBHOOK_URL` estiver preenchido, envia notificação HTTP POST em formato compatível com Slack/Discord.
+- **Validação e Alertas:** toda operação valida o resultado diretamente no switch após aplicar os comandos, gera evento com timestamp em `logs/automacao.log` e `logs/eventos.jsonl` (exibido na aba **Alertas e Logs**) e, se `ALERT_WEBHOOK_URL` estiver preenchido, envia notificação HTTP POST em formato compatível com Slack/Discord. A aba **Validar Conformidade** também compara o switch ao vivo com o padrão definido em `desired_config.json`, exibindo alertas claros para qualquer hostname, VLAN ou porta fora do padrão.
 
 ---
 
