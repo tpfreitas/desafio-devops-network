@@ -137,14 +137,15 @@ pytest -v
   - Backup sanitizado publicado e manifesto validado (`backups/evidencia_04_SWITCH_AUTOMACAO_pos_homologacao.cfg` + `.manifest.json` com hash/tamanho exatos sobre os bytes sanitizados e separação de `source_raw_metadata`).
 - **Evidências históricas preservadas:** as capturas `01`–`17` em `docs/` e os arquivos `evidencia_01`–`03` em `backups/` registram a etapa inicial do laboratório antes da revisão técnica.
 
-### Evidências Pendentes para Homologação Definitiva (`v1.2.1`)
+### Evidências de Homologação Final (`v1.2.1`)
 
-Após atualizar o servidor Streamlit com a versão `v1.2.1` e validar no switch real `SWITCH_AUTOMACAO` no GNS3 (somente após aprovação final da branch), capturar e anexar:
-1. Captura do painel conectado ao `SWITCH_AUTOMACAO` exibindo o horário local correto da última consulta (`dd/mm HH:MM:SS`).
-2. Captura da aba **Validar Conformidade** com `compliant=True` e, em seguida, após edição de campo exibindo a invalidação automática do resultado anterior.
-3. Captura da aba **Alterar Hostname** ou **Gerenciar VLANs** mostrando execução idempotente com distinção clara de `persistence_status`.
-4. Execução de backup manual + conferência da integridade par `.cfg` / `.manifest.json` recém-gerados e leitura pós-reinício (`stop` → `start`) do nó `IOU1`.
-5. Capturas opcionais da Parte 2 (somente caso a VPN IPSec seja simulada posteriormente em laboratório FortiGate + Palo Alto).
+Validação realizada na interface Streamlit em execução limpa (`http://127.0.0.1:8501`) conectada ao `SWITCH_AUTOMACAO` no GNS3 (`192.168.139.128:2222`), sem alterações destrutivas no equipamento:
+1. [docs/18 - Painel Conectado e Horario Local v1.2.1.png](docs/18%20-%20Painel%20Conectado%20e%20Horario%20Local%20v1.2.1.png): painel conectado exibindo o horário local formatado em **Última Consulta** (`11/12 12:51:59`, alinhado ao timestamp `-03:00`).
+2. [docs/19 - Validar Conformidade OK v1.2.1.png](docs/19%20-%20Validar%20Conformidade%20OK%20v1.2.1.png): aba **Validar Conformidade** aprovando o padrão (`Configuração em conformidade! O switch 'SWITCH_AUTOMACAO' corresponde ao padrão desejado.`).
+3. [docs/20 - Invalidacao Automatica Conformidade v1.2.1.png](docs/20%20-%20Invalidacao%20Automatica%20Conformidade%20v1.2.1.png): edição do campo **Hostname esperado** invalidando automaticamente o resultado anterior (`Resultado de conformidade anterior invalidado`).
+4. [docs/21 - Execucao Idempotente Hostname v1.2.1.png](docs/21%20-%20Execucao%20Idempotente%20Hostname%20v1.2.1.png): execução idempotente na aba **Alterar Hostname** diferenciando estado ativo e confirmação em `startup-config` sem gravação redundante.
+5. [docs/22 - Backup Manual Gerado v1.2.1.png](docs/22%20-%20Backup%20Manual%20Gerado%20v1.2.1.png) e [docs/23 - Manifesto Complementar SHA256 v1.2.1.png](docs/23%20-%20Manifesto%20Complementar%20SHA256%20v1.2.1.png): geração de backup manual com visualização sanitizada por padrão, conferência de integridade `.cfg`/`.manifest.json` (`verify_backup_manifest_pair` aprovado para o par recém-gerado e para `evidencia_04_SWITCH_AUTOMACAO_pos_homologacao`).
+- **Pendência opcional (Parte 2):** capturas de VPN IPSec permanecem opcionais e aplicáveis apenas caso a Parte 2 seja simulada posteriormente em laboratório FortiGate + Palo Alto.
 
 ---
 
