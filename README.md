@@ -12,7 +12,8 @@ Repositório com a solução das duas etapas do desafio técnico:
 ```text
 desafio-devops-network/
 ├── docs/
-│   └── planejamento-vpn-ipsec.md   # Proposta de automação VPN IPSec (Parte 2)
+│   ├── planejamento-vpn-ipsec.md   # Proposta de automação VPN IPSec (Parte 2 - túnel 169.255.1.0/30)
+│   └── vpn-exemplos/               # Exemplos FortiGate, Palo Alto e script de teste do túnel
 ├── src/
 │   ├── app.py                      # Interface Web em Streamlit
 │   ├── switch_client.py            # Conexão SSH (Netmiko), backup, aplicação e validação

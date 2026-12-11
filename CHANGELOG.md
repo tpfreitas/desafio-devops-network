@@ -2,6 +2,15 @@
 
 Todas as alterações relevantes deste projeto estão registradas neste arquivo.
 
+## [1.1.0] - 2026-12-10
+
+### Alterado
+- Atualizado o planejamento da VPN IPSec (`docs/planejamento-vpn-ipsec.md`) com a sub-rede de túnel `169.255.1.0/30` (`169.255.1.1` no FortiGate e `169.255.1.2` no Palo Alto) e detalhamento ampliado de desafios multi-vendor, APIs e alertas.
+
+### Adicionado
+- Exemplos de configuração para FortiGate e Palo Alto e scripts de automação/teste de conectividade do túnel em `docs/vpn-exemplos/`.
+- Testes unitários dos scripts de exemplo da VPN (`tests/test_vpn_examples.py`).
+
 ## [1.0.0] - 2026-12-10
 
 ### Adicionado
