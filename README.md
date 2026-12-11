@@ -2,8 +2,8 @@
 
 Repositório com a solução das duas etapas do desafio técnico:
 
-1. **Automação de Switch Cisco (GNS3 + Python + Interface Web):** gerenciamento de hostname e VLANs com backup automático, validação pré/pós-aplicação e registro de alertas.
-2. **Planejamento de Automação de VPN IPSec (FortiGate ↔ Palo Alto):** documentação técnica com parâmetros, ferramentas, fluxo de execução e estratégia de validação/rollback em [docs/planejamento-vpn-ipsec.md](docs/planejamento-vpn-ipsec.md).
+1. **Automação de Switch Cisco (GNS3 + Python + Interface Web):** gerenciamento de hostname e VLANs com backup atômico e manifesto JSON, validação antes da gravação, comprovação de persistência, idempotência e registro de alertas.
+2. **Planejamento de Automação de VPN IPSec (FortiGate ↔ Palo Alto):** documentação técnica com rede de túnel `169.255.1.0/30`, parâmetros Phase 1/2, APIs, estratégia de No-NAT, commit assíncrono, rollback seletivo e exemplos em [docs/planejamento-vpn-ipsec.md](docs/planejamento-vpn-ipsec.md).
 
 ---
 
@@ -13,38 +13,50 @@ Repositório com a solução das duas etapas do desafio técnico:
 desafio-devops-network/
 ├── docs/
 │   ├── planejamento-vpn-ipsec.md   # Proposta de automação VPN IPSec (Parte 2 - túnel 169.255.1.0/30)
-│   └── vpn-exemplos/               # Exemplos FortiGate, Palo Alto e script de teste do túnel
+│   └── vpn-exemplos/               # Exemplos de referência (não homologados) FortiGate, Palo Alto e teste VPN
 ├── src/
-│   ├── app.py                      # Interface Web em Streamlit
-│   ├── switch_client.py            # Conexão SSH (Netmiko), backup, aplicação e validação
-│   ├── tftp_client.py              # Cliente TFTP (RFC 1350) para envio de backups
-│   ├── validators.py               # Regras de validação e parsers de saída Cisco IOS
-│   ├── alerts.py                   # Log em arquivo, histórico JSONL e webhook opcional
-│   └── config.py                   # Leitura de configurações via .env
+│   ├── app.py                      # Interface Web em Streamlit (5 abas)
+│   ├── switch_client.py            # Conexão SSH (Netmiko), lock, diff, idempotência, backup, persistência
+│   ├── tftp_client.py              # Cliente TFTP (RFC 1350) com verificação de TID e retransmissão
+│   ├── validators.py               # Validações, parsers estritos Cisco IOS, conformidade e sanitização
+│   ├── alerts.py                   # Log em arquivo, histórico JSONL com correlation_id e webhook sanitizado
+│   └── config.py                   # Leitura de configurações via .env e parâmetros SSH seguros
 ├── tests/
-│   ├── test_validations.py         # Testes unitários dos validadores e parsers
-│   ├── test_alerts.py              # Testes unitários do módulo de alertas
-│   └── test_tftp.py                # Testes unitários do envio de backup via TFTP
-├── backups/                        # Backups .cfg gerados antes de cada alteração
+│   ├── test_validations.py         # Testes de validadores, parsers, conformidade e sanitização
+│   ├── test_switch_client.py       # Testes de regressão do fluxo SSH/backup/idempotência/persistência
+│   ├── test_app.py                 # Testes de regressão da interface Streamlit (AppTest)
+│   ├── test_alerts.py              # Testes de log, JSONL e mascaramento de webhook
+│   ├── test_tftp.py                # Testes de upload TFTP multibloco, erro e retransmissão
+│   └── test_vpn_examples.py        # Testes dos exemplos de validação /30, polling PAN-OS e conectividade
+├── backups/                        # Backups .cfg e manifestos .manifest.json
 ├── logs/                           # Logs locais (automacao.log e eventos.jsonl)
 ├── .env.example                    # Modelo de variáveis de ambiente
-├── desired_config.json             # Padrão desejado (hostname e VLANs) para checagem de conformidade
+├── desired_config.json             # Padrão desejado (SWITCH_AUTOMACAO, VLAN_DADOS, VLAN_VOZ, VLAN_SEGURANÇA, GERENCIA)
 ├── pyproject.toml
 └── requirements.txt
 ```
 
 ---
 
+## Requisitos e Compatibilidade
+
+- **Python:** compatível com `Python 3.13+` (validado no CI com `Python 3.13` e em laboratório macOS com `Python 3.15.3`).
+- **Configuração desejada (`desired_config.json`):**
+  - Hostname: `SWITCH_AUTOMACAO`
+  - VLAN `10`: `VLAN_DADOS` (`Et0/1`)
+  - VLAN `20`: `VLAN_VOZ` (`Et0/2`)
+  - VLAN `50`: `VLAN_SEGURANÇA` (`Et0/3`)
+  - VLAN `99`: `GERENCIA` (`Et0/0`, protegida contra alteração/remoção acidental)
+
+---
+
 ## Arquitetura do Laboratório (GNS3)
 
-Para simular um switch Cisco real conectado à máquina local:
-
 - **Simulador:** GNS3 3.0.6 executando em VM Linux (`gns3-host`, IP `192.168.139.128`) no OrbStack.
-- **Imagem do Switch:** Cisco IOL L2 (`x86_64_crb_linux_l2-adventerprisek9-ms`).
+- **Imagem do Switch:** Cisco IOL L2 (`x86_64_crb_linux_l2-adventerprisek9-ms`, IOS-XE 26.02.1).
 - **Conectividade de Gerência:**
-  - A porta `Ethernet0/0` do switch está conectada ao nó `Cloud1` (`tap-gns3`, `10.77.77.1/30`).
-  - A interface `Vlan99` (`GERENCIA`) no switch utiliza o IP `10.77.77.2/30` com SSHv2 habilitado.
-  - Um encaminhamento TCP na porta `2222` da VM `gns3-host` permite o acesso SSH direto da estação de trabalho (`192.168.139.128:2222`).
+  - A porta `Ethernet0/0` está conectada ao nó `Cloud1` (`tap-gns3`, `10.77.77.1/30`).
+  - A SVI `Vlan99` (`GERENCIA`) usa `10.77.77.2/30` com SSHv2 ativo e acesso encaminhado na porta `2222` de `gns3-host`.
 
 ---
 
@@ -60,10 +72,11 @@ pip install -r requirements.txt
 
 ### 2. Configurar variáveis de acesso
 
-Copie o arquivo de exemplo e preencha os dados do seu switch:
+Copie o arquivo de exemplo, restrinja as permissões e preencha os dados do laboratório:
 
 ```bash
 cp .env.example .env
+chmod 600 .env
 ```
 
 Campos principais do `.env`:
@@ -75,6 +88,8 @@ SWITCH_USER=admin
 SWITCH_PASSWORD=sua_senha
 SWITCH_SECRET=sua_senha_enable
 MGMT_VLAN_ID=99
+SSH_STRICT_HOST_KEY=false
+SSH_KNOWN_HOSTS=
 ALERT_WEBHOOK_URL=
 TFTP_SERVER_IP=
 TFTP_PORT=69
@@ -86,9 +101,9 @@ TFTP_PORT=69
 streamlit run src/app.py
 ```
 
-O painel abrirá no navegador (normalmente em `http://localhost:8501`). Na barra lateral, clique em **Conectar e Atualizar Dados** para carregar o hostname e as VLANs atuais do switch.
+O painel abrirá em `http://localhost:8501`. Clique em **Conectar e Atualizar Dados** na barra lateral para consultar o switch.
 
-### 4. Executar os testes unitários
+### 4. Executar os testes automatizados
 
 ```bash
 pytest -v
@@ -96,40 +111,26 @@ pytest -v
 
 ---
 
-## Funcionalidades Implementadas (Parte 1)
+## Decisões de Engenharia e Limitações Conhecidas
 
-- **Alteração de Hostname:** valida o padrão de nomenclatura Cisco IOS, gera backup prévio, aplica `hostname`, atualiza o prompt esperado pelo Netmiko, salva em NVRAM (`write memory`) e confirma via `show running-config`.
-- **Gerenciamento de VLANs:** cria/edita VLANs (ID `2–4094`, exceto VLANs reservadas do sistema) com associação opcional de porta em modo `access`, além de permitir remoção com bloqueio de segurança para a VLAN de gerência (`99`) e proteção da porta de uplink SSH (`Ethernet0/0`).
-- **Backup e Comparação:** salva `running-config` automaticamente antes de qualquer mudança em `backups/` e permite visualizar, baixar, comparar diferenças (`diff`) entre dois backups e enviar o backup para um **servidor TFTP** (tanto direto pelo switch via `copy running-config tftp:` quanto pela aplicação Python em UDP/69).
-- **Validação e Alertas:** toda operação valida o resultado diretamente no switch após aplicar os comandos, gera evento com timestamp em `logs/automacao.log` e `logs/eventos.jsonl` (exibido na aba **Alertas e Logs**) e, se `ALERT_WEBHOOK_URL` estiver preenchido, envia notificação HTTP POST em formato compatível com Slack/Discord. A aba **Validar Conformidade** também compara o switch ao vivo com o padrão definido em `desired_config.json`, exibindo alertas claros para qualquer hostname, VLAN ou porta fora do padrão.
+- **Separação entre `running-config`/`startup-config` e `vlan.dat`:** em imagens Cisco IOS/IOL com VTP em modo `Server`, o banco de VLANs reside em `vlan.dat` (no diretório do nó IOL) e não aparece completo dentro do `startup-config`. Por isso, além da checagem de `startup-config`, cada backup grava um arquivo `.manifest.json` complementar com hash SHA-256 e snapshot completo das VLANs (`show vlan brief`).
+- **Idempotência e ordem segura:** alterações verificam o estado atual antes de escrever (aplicando apenas diferenças necessárias), validam `running-config`/`show vlan brief` **antes** de chamar `save_config()`, verificam erros textuais do `write memory` e confirmam a gravação no `startup-config`.
+- **Autenticação SSH determinística:** o cliente define `allow_agent=False` e `use_keys=False` por padrão para evitar que chaves locais do `ssh-agent` esgotem o limite de 3 tentativas de autenticação do IOS-XE antes da senha configurada, além de suportar `SSH_STRICT_HOST_KEY` / `SSH_KNOWN_HOSTS`.
+- **Sanitização de segredos:** previews e downloads na interface web mascaram linhas de `secret`/`password` por padrão e erros de webhook ocultam a URL/token do destino.
 
 ---
 
-## Evidências de Teste no Laboratório
+## Evidências e Pendências de Homologação Real
 
-Durante a validação integrada contra o switch Cisco no GNS3:
-
-- Backup pré-alteração salvo automaticamente antes da troca de hostname e criação de VLANs.
-- Alteração de hostname para `SW-LAB-01` e posteriormente para `SWITCH_AUTOMACAO` confirmada em `show running-config`.
-- Criação das VLANs `10` (`DADOS_TI`, `Et0/1`), `20` (`VLAN_VOZ`, `Et0/2`) e `50` (`VLAN_SEGURANCA`, `Et0/3`) validada via `show vlan brief`.
-- Detecção de divergência na aba **Validar Conformidade** comparando o estado real com `desired_config.json`.
-- Bloqueio validado ao tentar remover a VLAN `99` (`GERENCIA`), registrando alerta `WARNING` no log de auditoria.
-- Suíte com 14 testes unitários (`pytest -v`) executada com 100% de aprovação.
-
-As capturas de tela da topologia no GNS3, terminal do switch e telas da aplicação estão disponíveis na pasta `docs/` (arquivos `01` a `17`). Os arquivos de referência gerados pelas execuções reais no switch (com credenciais sanitizadas) também estão disponíveis em `backups/` (`evidencia_*.cfg`) e `logs/` (`evidencia_automacao.log` e `evidencia_eventos.jsonl`).
+- **Testes automatizados atuais:** **33 testes unitários e de regressão** (`pytest -v` com mocks para fluxo de escrita/interface e sockets UDP locais para TFTP/VPN).
+- **Evidências históricas no repositório:** as capturas `01`–`17` em `docs/` e os snapshots em `backups/`/`logs/` registram a rodada inicial de laboratório no GNS3 (antes da revisão técnica, quando as VLANs 10 e 50 ainda estavam nomeadas `DADOS_TI` e `VLAN_SEGURANCA`).
+- **Pendências para homologação final no GNS3 (não alteradas na etapa de revisão de código):**
+  1. Aplicar `VLAN_DADOS` (VLAN 10) e `VLAN_SEGURANÇA` (VLAN 50) no switch real do GNS3 e comprovar que a imagem Cisco IOS-XE 26.02.1 aceita e persiste literalmente o caractere `Ç` em UTF-8 no `show vlan brief` e no `vlan.dat`.
+  2. Comprovar persistência física das alterações após reinício do nó `IOU1` no GNS3 e gerar novas evidências pós-homologação.
+  3. Homologar opcionalmente os exemplos de VPN IPSec (`docs/vpn-exemplos/`) contra instâncias reais de FortiGate e Palo Alto.
 
 ---
 
 ## Controle de Versões e CI
 
-O repositório utiliza commits semânticos (`feat:`, `fix:`, `docs:`, `ci:`), registro de entregas no [CHANGELOG.md](CHANGELOG.md), tags de release (ex.: `v1.0.0`) e validação automática via GitHub Actions (`.github/workflows/ci.yml`) a cada `push` ou `pull request` na branch `main`.
-
-Fluxo padrão para atualizar o projeto após qualquer alteração local:
-
-```bash
-pytest -v
-git status
-git add .
-git commit -m "feat: descricao da alteracao realizada"
-git push
-```
+O repositório utiliza commits semânticos (`feat:`, `fix:`, `docs:`, `test:`, `ci:`), registro no [CHANGELOG.md](CHANGELOG.md), tags de release (`v1.0.0`, `v1.1.0`) e pipeline GitHub Actions (`.github/workflows/ci.yml`).

@@ -2,6 +2,21 @@
 
 Todas as alterações relevantes deste projeto estão registradas neste arquivo.
 
+## [Unreleased] - Branch `fix/technical-review`
+
+### Corrigido
+- `desired_config.json`: ajustado padrão esperado para `VLAN_DADOS` (VLAN 10), `VLAN_VOZ` (VLAN 20) e `VLAN_SEGURANÇA` (VLAN 50), mantendo `SWITCH_AUTOMACAO` e VLAN `99` (`GERENCIA`).
+- `src/validators.py`: suporte ao caractere `Ç`/`ç` em nomes de VLAN, rejeição estrita de saídas vazias/inválidas da CLI, validação estrita de `desired_config.json` sem fallback silencioso e função de sanitização de segredos.
+- `src/config.py`: `allow_agent=False` e `use_keys=False` no Netmiko para evitar esgotamento de tentativas SSH no IOS-XE, validação prévia de credenciais obrigatórias e suporte opcional a `SSH_STRICT_HOST_KEY` / `SSH_KNOWN_HOSTS`.
+- `src/switch_client.py`: validação antes da gravação, verificação efetiva de retorno e `startup-config` na persistência, idempotência com aplicação apenas de diff, lock por equipamento, `correlation_id`, rastreamento de estágios parciais, backup atômico não vazio com manifesto JSON/SHA-256 e validação canônica da interface de gerência.
+- `src/tftp_client.py`: validação ASCII prévia do nome remoto, bloqueio de arquivo vazio, verificação do par/TID nas respostas ACK e retransmissão após timeout.
+- `src/alerts.py`: mascaramento da URL/token em falhas de webhook e suporte a `correlation_id`.
+- `src/app.py`: invalidação de estados e conformidade obsoletos após erro ou troca de alvo, exibição do equipamento/horário/padrão consultado, proteção da `MGMT_VLAN_ID` na barra lateral, visualização sanitizada de backups por padrão e padronização da acentuação em português.
+- `docs/planejamento-vpn-ipsec.md` e `docs/vpn-exemplos/`: incluída regra explícita de No-NAT e ordem no PAN-OS, correção de *traffic selector narrowing* IKEv2, polling assíncrono do job de commit no PAN-OS, rollback seletivo, validação estrita de hosts válidos no `/30` (`169.255.1.0/30`), testes bidirecionais LAN↔LAN com `--source` e marcação explícita de exemplos não homologados.
+
+### Adicionado
+- Suíte ampliada para 33 testes automatizados incluindo `tests/test_switch_client.py` e `tests/test_app.py` (`AppTest`).
+
 ## [1.1.0] - 2026-12-10
 
 ### Alterado
