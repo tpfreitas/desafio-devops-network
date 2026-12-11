@@ -2,6 +2,16 @@
 
 Todas as alterações relevantes deste projeto estão registradas neste arquivo.
 
+## [1.2.2] - 2026-12-11
+
+### Alterado
+- Revisão integral do `README.md` para padronização técnica em português brasileiro e consistência documental.
+- Corrigida a referência do arquivo `desired_config.json` na seção de estrutura do projeto para `VLAN_SEGURANCA`, preservando a explicação sobre a limitação de 7 bits ASCII da imagem Cisco IOL/IOS-XE `26.02.1` e mantendo o suporte à cedilha (`Ç`/`ç`) na validação da aplicação.
+
+### Adicionado
+- Matriz **Atendimento aos Requisitos do Desafio** no `README.md` mapeando todos os itens da Parte 1 e Parte 2 com classificações objetivas de entrega.
+- Seção **Evidências de Homologação Final** no `README.md` consolidando a tabela das capturas `18` a `23`, prévia visual das telas principais, registros históricos (`01` a `17`) e saídas reais somente leitura colhidas via SSH diretamente na CLI do switch `SWITCH_AUTOMACAO#` (`show running-config`, `show startup-config`, `show vlan brief`, `show interfaces status`, `show ip interface brief`, `show vtp status`).
+
 ## [1.2.1] - 2026-12-11
 
 ### Corrigido
