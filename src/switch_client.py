@@ -199,16 +199,18 @@ class CiscoSwitchClient:
         backup_path = BACKUPS_DIR / f"{stem}.cfg"
         manifest_path = BACKUPS_DIR / f"{stem}.manifest.json"
 
+        raw_bytes = running.encode("utf-8")
         _atomic_write_text(backup_path, running)
-        digest = hashlib.sha256(running.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(raw_bytes).hexdigest()
         manifest = {
             "hostname": hostname,
             "target": self.target_label,
             "tag": tag,
             "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
             "backup_file": backup_path.name,
+            "sanitized": False,
             "sha256": digest,
-            "size_bytes": len(running.encode("utf-8")),
+            "size_bytes": len(raw_bytes),
             "vlans": vlans,
             "vlan_storage_note": (
                 "No Cisco IOS/IOL, o banco de VLANs (vlan.dat) e armazenado separadamente do running-config/startup-config; "

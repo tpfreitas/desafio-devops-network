@@ -4,8 +4,14 @@
   "tag": "pos_homologacao",
   "created_at": "2026-12-11T00:53:37-03:00",
   "backup_file": "evidencia_04_SWITCH_AUTOMACAO_pos_homologacao.cfg",
-  "sha256": "cbb1273da5a8611315a6ced599bf244eb3aef8c3a49cfe78f17239cac35ea1c4",
-  "size_bytes": 5167,
+  "sanitized": true,
+  "sha256": "f4673368c7d57c013060a930f71e3a9e9f738d6b626a92d8bdddc90f096c9193",
+  "size_bytes": 5061,
+  "source_raw_metadata": {
+    "note": "Metadados do arquivo bruto local antes da sanitizacao (arquivo bruto nao publicado).",
+    "size_bytes": 5167,
+    "sha256": "cbb1273da5a8611315a6ced599bf244eb3aef8c3a49cfe78f17239cac35ea1c4"
+  },
   "vlans": [
     {
       "id": 1,
