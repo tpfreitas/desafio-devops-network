@@ -1,7 +1,10 @@
+from datetime import datetime
 import difflib
+import hashlib
 import json
 import os
 import sys
+import uuid
 from pathlib import Path
 
 import streamlit as st
@@ -93,10 +96,103 @@ def refresh_state(client: CiscoSwitchClient) -> bool:
         return False
 
 
+def format_timestamp_local(iso_ts: str | None) -> str:
+    """Formata timestamp ISO-8601 no fuso horário local de forma legível."""
+    if not iso_ts or iso_ts == "-":
+        return "-"
+    try:
+        dt = datetime.fromisoformat(str(iso_ts).strip())
+    except (TypeError, ValueError):
+        return str(iso_ts)
+    if dt.tzinfo is not None:
+        dt = dt.astimezone()
+    return dt.strftime("%d/%m %H:%M:%S")
+
+
+def _desired_file_sha256(path: Path) -> str:
+    """Calcula SHA-256 do arquivo de configuração desejada para detectar edições externas."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _coerce_editor_vlans(edited_vlans: object) -> list[dict]:
+    """Normaliza o retorno do st.data_editor (lista de dicts ou DataFrame) para lista de dicts."""
+    if edited_vlans is None:
+        return []
+    to_dict = getattr(edited_vlans, "to_dict", None)
+    if callable(to_dict):
+        return list(to_dict("records"))
+    if isinstance(edited_vlans, list):
+        return [dict(item) for item in edited_vlans if isinstance(item, dict)]
+    return []
+
+
+def check_compliance_staleness(
+    comp: dict | None,
+    current_hostname: str,
+    current_vlans: object,
+    current_check_extra: bool,
+    current_target: str,
+    current_desired_sha256: str,
+    mgmt_vlan_id: int = 99,
+) -> str:
+    """Retorna motivo caso o resultado de conformidade anterior tenha ficado desatualizado."""
+    if not comp:
+        return ""
+
+    if comp.get("checked_target") and comp.get("checked_target") != current_target:
+        return f"o equipamento de destino mudou para '{current_target}'"
+
+    if bool(comp.get("check_unexpected_vlans")) != bool(current_check_extra):
+        return "a opção de verificar VLANs extras foi alterada"
+
+    if comp.get("desired_file_sha256", "") != current_desired_sha256:
+        return f"o arquivo {DESIRED_CONFIG_PATH.name} foi alterado"
+
+    baseline = comp.get("validated_payload")
+    if not isinstance(baseline, dict):
+        return "o padrão de comparação anterior não está disponível"
+
+    try:
+        current_payload = validate_desired_config_data(
+            {"hostname": current_hostname, "vlans": _coerce_editor_vlans(current_vlans)},
+            mgmt_vlan_id=mgmt_vlan_id,
+        )
+    except ValueError:
+        return "os parâmetros esperados foram editados e divergem da última verificação"
+
+    if current_payload.get("hostname") != baseline.get("hostname"):
+        return "o hostname esperado foi alterado"
+
+    if current_payload.get("vlans") != baseline.get("vlans"):
+        return "a lista de VLANs ou portas esperadas foi alterada"
+
+    return ""
+
+
 def _render_stage_summary(res: dict) -> None:
     stages = res.get("stages") or {}
+    persistence_status = res.get("persistence_status", "")
+    persisted = bool(stages.get("persisted", res.get("persisted", False)))
+    saved_startup = bool(stages.get("saved_startup", res.get("saved_startup", False)))
+
     if not res.get("changed", True):
-        st.info("Idempotência: o switch já estava conforme e persistido; nenhuma escrita foi necessária.")
+        if persistence_status == "divergente":
+            st.warning(
+                "Estado ativo conforme, porém há divergência entre a configuração ativa e o startup-config salvo."
+            )
+        elif persisted and persistence_status == "confirmada":
+            st.info(
+                "Idempotência: estado operacional conforme e persistência confirmada; nenhuma escrita foi necessária."
+            )
+        else:
+            st.info(
+                "Estado operacional conforme; nenhuma escrita foi executada (persistência não integralmente comprovada)."
+            )
+        if res.get("persistence_note"):
+            st.caption(res["persistence_note"])
         return
 
     parts = []
@@ -105,11 +201,23 @@ def _render_stage_summary(res: dict) -> None:
     if stages.get("applied"):
         parts.append("Aplicado via CLI")
     if stages.get("validated_running"):
-        parts.append("Validado em running-config")
-    if stages.get("saved_startup") and stages.get("persisted"):
-        parts.append("Persistido em NVRAM/startup")
+        parts.append("Validado no estado ativo")
+    if saved_startup and persisted:
+        parts.append("Gravado e persistência confirmada")
+    elif saved_startup:
+        parts.append("Gravado em NVRAM (persistência parcial/não comprovada)")
     if parts:
         st.caption("Etapas concluídas: " + " → ".join(parts))
+
+    if persistence_status == "divergente":
+        st.warning("Configuração ativa aplicada, porém o startup-config ainda diverge do estado esperado.")
+    elif persistence_status == "parcial_startup_confirmado_vlan_dat_nao_verificado" or (
+        saved_startup and not persisted
+    ):
+        st.info(
+            "Gravação em NVRAM executada; a persistência integral do banco de VLANs (vlan.dat) requer verificação específica."
+        )
+
     if res.get("backup_path"):
         st.caption(f"Backup pré-alteração: `{Path(res['backup_path']).name}`")
     if res.get("persistence_note"):
@@ -144,7 +252,7 @@ def main() -> None:
         col1.metric("Hostname Atual", state["hostname"])
         col2.metric("Equipamento", state.get("target", client.target_label))
         col3.metric("Total de VLANs", len(state["vlans"]))
-        col4.metric("Última Consulta", state.get("queried_at", "-")[-8:])
+        col4.metric("Última Consulta", format_timestamp_local(state.get("queried_at")))
 
     tab_estado, tab_hostname, tab_vlans, tab_conformidade, tab_logs = st.tabs(
         ["Estado e Backups", "Alterar Hostname", "Gerenciar VLANs", "Validar Conformidade", "Alertas e Logs"]
@@ -339,8 +447,8 @@ def main() -> None:
                         res = client.configure_vlan(int(vlan_id), vlan_name, interface=iface)
                     if res.get("changed"):
                         st.success(
-                            f"VLAN {res['vlan']['id']} ({res['vlan']['name']}) validada com status "
-                            f"'{res['vlan']['status']}' e gravada."
+                            f"VLAN {res['vlan']['id']} ({res['vlan']['name']}) validada no estado ativo "
+                            f"(status '{res['vlan']['status']}') e gravada em NVRAM."
                         )
                     _render_stage_summary(res)
                     refresh_state(client)
@@ -371,7 +479,9 @@ def main() -> None:
                     with st.spinner("Validando, salvando backup, removendo VLAN e gravando..."):
                         res = client.remove_vlan(int(del_id))
                     if res.get("changed"):
-                        st.success(f"VLAN {res['removed_vlan_id']} removida, validada e gravada.")
+                        st.success(
+                            f"VLAN {res['removed_vlan_id']} removida, validada como ausente e gravada em NVRAM."
+                        )
                     _render_stage_summary(res)
                     refresh_state(client)
                 except SwitchAutomationError as exc:
@@ -414,30 +524,39 @@ def main() -> None:
         check_extra = st.checkbox(
             "Alertar se existirem VLANs extras fora do padrão no switch",
             value=True,
+            key="compliance_check_extra",
         )
 
         c_save, c_check = st.columns(2)
         if c_save.button("Salvar Padrão Desejado"):
+            tmp_path = None
             try:
                 validated_payload = validate_desired_config_data(
-                    {"hostname": exp_hostname, "vlans": edited_vlans},
+                    {"hostname": exp_hostname, "vlans": _coerce_editor_vlans(edited_vlans)},
                     mgmt_vlan_id=client.config.mgmt_vlan_id,
                 )
-                tmp_path = DESIRED_CONFIG_PATH.with_name(f".{DESIRED_CONFIG_PATH.name}.tmp")
+                tmp_path = DESIRED_CONFIG_PATH.with_name(
+                    f".{DESIRED_CONFIG_PATH.name}.{uuid.uuid4().hex[:8]}.tmp"
+                )
                 tmp_path.write_text(
                     json.dumps(validated_payload, indent=2, ensure_ascii=False) + "\n",
                     encoding="utf-8",
                 )
                 tmp_path.replace(DESIRED_CONFIG_PATH)
+                tmp_path = None
                 st.session_state.pop("last_compliance", None)
                 st.success(f"Padrão validado e salvo em {DESIRED_CONFIG_PATH.name}.")
-            except ValueError as exc:
+            except (ValueError, OSError) as exc:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
                 st.error(f"Não foi possível salvar o padrão: {exc}")
+
+        current_desired_sha = _desired_file_sha256(DESIRED_CONFIG_PATH)
 
         if c_check.button("Verificar Divergências no Switch", type="primary"):
             try:
                 validated_payload = validate_desired_config_data(
-                    {"hostname": exp_hostname, "vlans": edited_vlans},
+                    {"hostname": exp_hostname, "vlans": _coerce_editor_vlans(edited_vlans)},
                     mgmt_vlan_id=client.config.mgmt_vlan_id,
                 )
                 with st.spinner("Comparando configuração atual do switch com o padrão desejado..."):
@@ -446,6 +565,10 @@ def main() -> None:
                         expected_vlans=validated_payload["vlans"],
                         check_unexpected_vlans=check_extra,
                     )
+                comp["checked_target"] = client.target_label
+                comp["check_unexpected_vlans"] = bool(check_extra)
+                comp["desired_file_sha256"] = current_desired_sha
+                comp["validated_payload"] = validated_payload
                 st.session_state["switch_state"] = comp["state"]
                 st.session_state["state_target"] = client.target_label
                 st.session_state["last_compliance"] = comp
@@ -456,10 +579,27 @@ def main() -> None:
                 st.error(str(exc))
 
         comp = st.session_state.get("last_compliance")
+        stale_reason = check_compliance_staleness(
+            comp=comp,
+            current_hostname=exp_hostname,
+            current_vlans=edited_vlans,
+            current_check_extra=check_extra,
+            current_target=client.target_label,
+            current_desired_sha256=current_desired_sha,
+            mgmt_vlan_id=client.config.mgmt_vlan_id,
+        )
+        if stale_reason:
+            st.session_state.pop("last_compliance", None)
+            comp = None
+            st.info(
+                f"Resultado de conformidade anterior invalidado ({stale_reason}). "
+                "Clique em 'Verificar Divergências no Switch' para revalidar."
+            )
+
         if comp:
             st.caption(
                 f"Equipamento: `{comp['state'].get('target', client.target_label)}` | "
-                f"Verificado em: `{comp.get('checked_at', '-')}` | "
+                f"Verificado em: `{format_timestamp_local(comp.get('checked_at'))}` | "
                 f"Padrão: `{comp.get('expected_hostname')}` ({len(comp.get('expected_vlans', []))} VLANs)"
             )
             if comp["compliant"]:
