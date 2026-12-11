@@ -1,11 +1,13 @@
 """
-Exemplo conceitual de automacao multi-vendor (FortiGate REST API + Palo Alto XML API)
-para provisionamento e validacao de VPN IPSec com rede de tunel 169.255.1.0/30.
+EXEMPLO DE REFERENCIA (NAO HOMOLOGADO EM LABORATORIO REAL).
+Esqueleto de automacao multi-vendor (FortiGate REST API + Palo Alto XML API)
+para VPN IPSec com rede de tunel 169.255.1.0/30, polling assincrono de commit e rollback seletivo.
 """
 
 import ipaddress
 import os
 import time
+import uuid
 import xml.etree.ElementTree as ET
 import requests
 
@@ -28,35 +30,61 @@ VPN_SPEC = {
 
 def validate_vpn_spec(spec: dict) -> None:
     tunnel_net = ipaddress.ip_network(spec["tunnel_cidr"], strict=True)
-    fg_ip = ipaddress.ip_address(spec["fortigate_tunnel_ip"])
-    pa_ip = ipaddress.ip_address(spec["paloalto_tunnel_ip"])
-
     if tunnel_net.prefixlen != 30:
         raise ValueError("A rede do tunel deve ser /30.")
-    if fg_ip not in tunnel_net or pa_ip not in tunnel_net or fg_ip == pa_ip:
-        raise ValueError("Os IPs das extremidades devem ser distintos e pertencer a rede do tunel.")
+
+    usable_hosts = set(tunnel_net.hosts())
+    fg_ip = ipaddress.ip_address(spec["fortigate_tunnel_ip"])
+    pa_ip = ipaddress.ip_address(spec["paloalto_tunnel_ip"])
+    if fg_ip not in usable_hosts or pa_ip not in usable_hosts or fg_ip == pa_ip:
+        raise ValueError(
+            "Os IPs das extremidades devem ser IPs de host validos e distintos dentro do /30 (nao rede/broadcast)."
+        )
+
+    fg_wan = ipaddress.ip_address(spec["fortigate_wan"])
+    pa_wan = ipaddress.ip_address(spec["paloalto_wan"])
+    if fg_wan == pa_wan:
+        raise ValueError("Os IPs WAN dos peers nao podem ser iguais.")
 
     fg_lan = ipaddress.ip_network(spec["fortigate_lan"], strict=True)
     pa_lan = ipaddress.ip_network(spec["paloalto_lan"], strict=True)
-    if fg_lan.overlaps(pa_lan):
-        raise ValueError("As redes locais nao podem se sobrepor.")
+    if fg_lan.overlaps(pa_lan) or fg_lan.overlaps(tunnel_net) or pa_lan.overlaps(tunnel_net):
+        raise ValueError("As redes locais e a rede do tunel nao podem se sobrepor.")
 
 
-def send_alert(level: str, message: str, webhook_url: str = "") -> None:
-    print(f"[{level}] {message}")
+def send_alert(level: str, correlation_id: str, message: str, webhook_url: str = "") -> None:
+    text = f"[{level}] [{correlation_id}] {message}"
+    print(text)
     if webhook_url:
         try:
-            requests.post(webhook_url, json={"text": f"[{level}] {message}"}, timeout=5)
+            requests.post(webhook_url, json={"text": text}, timeout=5)
         except requests.RequestException as exc:
-            print(f"[WARNING] Falha ao enviar webhook: {exc}")
+            print(f"[WARNING] [{correlation_id}] Falha ao enviar webhook ({type(exc).__name__}).")
 
 
-def configure_fortigate(fg_host: str, token: str, psk: str, spec: dict) -> None:
-    headers = {"Authorization": f"Bearer {token}"}
+def _fg_request(method: str, url: str, token: str, payload: dict | None = None) -> dict:
+    resp = requests.request(
+        method,
+        url,
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+        timeout=10,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if data.get("status") not in (None, "success"):
+        raise RuntimeError(f"FortiOS retornou status inesperado: {data}")
+    return data
+
+
+def configure_fortigate(fg_host: str, token: str, psk: str, spec: dict) -> list[tuple[str, str]]:
+    """Cria Phase 1 e Phase 2 no FortiGate e retorna a lista de objetos para rollback seletivo."""
     base_url = f"https://{fg_host}/api/v2/cmdb"
+    created: list[tuple[str, str]] = []
 
+    p1_name = spec["tunnel_name"]
     phase1 = {
-        "name": spec["tunnel_name"],
+        "name": p1_name,
         "interface": "wan1",
         "ike-version": str(spec["ike_version"]),
         "proposal": f"{spec['encryption']}-{spec['hash']}",
@@ -65,22 +93,64 @@ def configure_fortigate(fg_host: str, token: str, psk: str, spec: dict) -> None:
         "psksecret": psk,
         "dpd": "on-idle",
     }
-    resp = requests.post(
-        f"{base_url}/vpn.ipsec/phase1-interface",
-        headers=headers,
-        json=phase1,
-        timeout=10,
+    _fg_request("POST", f"{base_url}/vpn.ipsec/phase1-interface", token, phase1)
+    created.append(("vpn.ipsec/phase1-interface", p1_name))
+
+    p2_name = f"{p1_name}-P2"
+    phase2 = {
+        "name": p2_name,
+        "phase1name": p1_name,
+        "proposal": f"{spec['encryption']}-{spec['hash']}",
+        "pfs": "enable",
+        "dhgrp": str(spec["dh_group"]),
+        "src-addr-type": "subnet",
+        "dst-addr-type": "subnet",
+        "src-subnet": str(ipaddress.ip_network(spec["fortigate_lan"]).network_address) + " " + str(ipaddress.ip_network(spec["fortigate_lan"]).netmask),
+        "dst-subnet": str(ipaddress.ip_network(spec["paloalto_lan"]).network_address) + " " + str(ipaddress.ip_network(spec["paloalto_lan"]).netmask),
+    }
+    _fg_request("POST", f"{base_url}/vpn.ipsec/phase2-interface", token, phase2)
+    created.append(("vpn.ipsec/phase2-interface", p2_name))
+
+    _fg_request(
+        "PUT",
+        f"{base_url}/system/interface/{p1_name}",
+        token,
+        {
+            "ip": f"{spec['fortigate_tunnel_ip']} 255.255.255.255",
+            "remote-ip": f"{spec['paloalto_tunnel_ip']} 255.255.255.252",
+        },
     )
-    resp.raise_for_status()
+    return created
 
 
-def configure_paloalto_and_commit(pa_host: str, api_key: str, psk: str, spec: dict) -> str:
+def rollback_fortigate(fg_host: str, token: str, created_objects: list[tuple[str, str]]) -> None:
+    base_url = f"https://{fg_host}/api/v2/cmdb"
+    for resource, name in reversed(created_objects):
+        try:
+            _fg_request("DELETE", f"{base_url}/{resource}/{name}", token)
+        except Exception as exc:
+            print(f"[WARNING] Falha ao remover {resource}/{name} no rollback FortiGate: {exc}")
+
+
+def _parse_panos_xml(xml_text: str) -> ET.Element:
+    root = ET.fromstring(xml_text)
+    if root.attrib.get("status") != "success":
+        raise RuntimeError(f"PAN-OS XML API retornou erro: {xml_text.strip()}")
+    return root
+
+
+def configure_paloalto_and_commit(
+    pa_host: str,
+    api_key: str,
+    spec: dict,
+    poll_timeout: int = 60,
+) -> str:
     endpoint = f"https://{pa_host}/api/"
     xpath = f"/config/devices/entry[@name='localhost.localdomain']/network/tunnel/ipsec/entry[@name='{spec['tunnel_name']}']"
     element = (
-        f"<auto-key><ike-gateway><entry name='GW-MATRIZ'/></ike-gateway>"
-        f"<ipsec-crypto-profile>IPSEC-AES256-SHA256</ipsec-crypto-profile></auto-key>"
-        f"<tunnel-interface>tunnel.1</tunnel-interface>"
+        "<auto-key><ike-gateway><entry name='GW-MATRIZ'/></ike-gateway>"
+        "<ipsec-crypto-profile>IPSEC-AES256-SHA256</ipsec-crypto-profile></auto-key>"
+        "<tunnel-interface>tunnel.1</tunnel-interface>"
     )
     resp = requests.post(
         endpoint,
@@ -88,6 +158,7 @@ def configure_paloalto_and_commit(pa_host: str, api_key: str, psk: str, spec: di
         timeout=10,
     )
     resp.raise_for_status()
+    _parse_panos_xml(resp.text)
 
     commit_resp = requests.post(
         endpoint,
@@ -95,26 +166,57 @@ def configure_paloalto_and_commit(pa_host: str, api_key: str, psk: str, spec: di
         timeout=15,
     )
     commit_resp.raise_for_status()
-    root = ET.fromstring(commit_resp.text)
-    return root.attrib.get("status", "unknown")
+    commit_root = _parse_panos_xml(commit_resp.text)
+    job_node = commit_root.find(".//job")
+    if job_node is None or not job_node.text:
+        return "OK"
+
+    job_id = job_node.text.strip()
+    deadline = time.time() + poll_timeout
+    while time.time() < deadline:
+        job_resp = requests.get(
+            endpoint,
+            params={"type": "op", "cmd": f"<show><jobs><id>{job_id}</id></jobs></show>", "key": api_key},
+            timeout=10,
+        )
+        job_resp.raise_for_status()
+        job_root = _parse_panos_xml(job_resp.text)
+        status = (job_root.findtext(".//status") or "").strip()
+        result = (job_root.findtext(".//result") or "").strip()
+        if status == "FIN":
+            if result != "OK":
+                raise RuntimeError(f"Job de commit {job_id} falhou no PAN-OS com resultado '{result}'.")
+            return result
+        time.sleep(2)
+
+    raise TimeoutError(f"Timeout aguardando conclusao do commit job {job_id} no PAN-OS.")
 
 
-def verify_fortigate_tunnel(fg_host: str, token: str, tunnel_name: str) -> bool:
-    headers = {"Authorization": f"Bearer {token}"}
-    resp = requests.get(
+def verify_both_tunnels(fg_host: str, fg_token: str, pa_host: str, pa_key: str, tunnel_name: str) -> bool:
+    fg_resp = requests.get(
         f"https://{fg_host}/api/v2/monitor/vpn/ipsec",
-        headers=headers,
+        headers={"Authorization": f"Bearer {fg_token}"},
         timeout=10,
     )
-    resp.raise_for_status()
-    tunnels = resp.json().get("results", [])
-    for tun in tunnels:
-        if tun.get("name") == tunnel_name:
-            return any(p.get("status") == "up" for p in tun.get("proxyid", []))
-    return False
+    fg_resp.raise_for_status()
+    fg_up = any(
+        tun.get("name") == tunnel_name and any(p.get("status") == "up" for p in tun.get("proxyid", []))
+        for tun in fg_resp.json().get("results", [])
+    )
+
+    pa_resp = requests.get(
+        f"https://{pa_host}/api/",
+        params={"type": "op", "cmd": f"<show><vpn><ipsec-sa><tunnel>{tunnel_name}</tunnel></ipsec-sa></vpn></show>", "key": pa_key},
+        timeout=10,
+    )
+    pa_resp.raise_for_status()
+    pa_root = _parse_panos_xml(pa_resp.text)
+    pa_up = pa_root.find(".//entries/entry") is not None
+    return fg_up and pa_up
 
 
 def main() -> None:
+    cid = uuid.uuid4().hex[:8]
     webhook_url = os.getenv("ALERT_WEBHOOK_URL", "")
     validate_vpn_spec(VPN_SPEC)
 
@@ -129,19 +231,20 @@ def main() -> None:
         print("Rede de tunel validada:", VPN_SPEC["tunnel_cidr"])
         return
 
+    created_fg: list[tuple[str, str]] = []
     try:
-        configure_fortigate(fg_host, fg_token, psk, VPN_SPEC)
-        commit_status = configure_paloalto_and_commit(pa_host, pa_key, psk, VPN_SPEC)
-        if commit_status != "success":
-            raise RuntimeError(f"Commit no Palo Alto retornou status '{commit_status}'.")
+        created_fg = configure_fortigate(fg_host, fg_token, psk, VPN_SPEC)
+        configure_paloalto_and_commit(pa_host, pa_key, VPN_SPEC)
 
         time.sleep(10)
-        if not verify_fortigate_tunnel(fg_host, fg_token, VPN_SPEC["tunnel_name"]):
-            raise RuntimeError("Tunel IPSec nao subiu dentro da janela esperada.")
+        if not verify_both_tunnels(fg_host, fg_token, pa_host, pa_key, VPN_SPEC["tunnel_name"]):
+            raise RuntimeError("SA IPSec nao confirmada nos dois firewalls dentro da janela esperada.")
 
-        send_alert("INFO", f"VPN {VPN_SPEC['tunnel_name']} provisionada e validada.", webhook_url)
+        send_alert("INFO", cid, f"VPN {VPN_SPEC['tunnel_name']} provisionada e validada.", webhook_url)
     except Exception as exc:
-        send_alert("ERROR", f"Falha no provisionamento da VPN: {exc}", webhook_url)
+        if created_fg:
+            rollback_fortigate(fg_host, fg_token, created_fg)
+        send_alert("ERROR", cid, f"Falha no provisionamento da VPN (rollback seletivo acionado): {exc}", webhook_url)
         raise
 
 

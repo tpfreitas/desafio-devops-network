@@ -1,9 +1,10 @@
-# Exemplo de configuracao Palo Alto (PAN-OS CLI) - VPN IPSec Route-Based
-# Rede do tunel: 169.255.1.0/30 (Palo Alto = 169.255.1.2 | FortiGate = 169.255.1.1)
+# EXEMPLO DE REFERENCIA (NAO HOMOLOGADO EM LABORATORIO REAL)
+# Palo Alto (referencia PAN-OS 10.2 / 11.x CLI) - VPN IPSec Route-Based
+# Rede do tunel: 169.255.1.0/30 (Palo Alto = 169.255.1.2/30 | FortiGate = 169.255.1.1)
 
 configure
 
-# 1. Interface de tunel, Virtual Router e Security Zone
+# 1. Interface de tunel, Virtual Router e Security Zone dedicada
 set network interface tunnel units tunnel.1 ip 169.255.1.2/30
 set network virtual-router default interface tunnel.1
 set zone VPN-ZONE network layer3 tunnel.1
@@ -12,8 +13,10 @@ set zone VPN-ZONE network layer3 tunnel.1
 set network ike crypto-profiles ike-crypto-profiles IKE-AES256-SHA256 hash sha256 encryption aes-256-cbc dh-group group14 lifetime hours 24
 set network ike crypto-profiles ipsec-crypto-profiles IPSEC-AES256-SHA256 esp encryption aes-256-cbc authentication sha256 dh-group group14 lifetime hours 1
 
-# 3. IKE Gateway (peer FortiGate 203.0.113.10)
+# 3. IKE Gateway com identidades explicitas e liveness IKEv2 (peer FortiGate 203.0.113.10)
 set network ike gateway GW-MATRIZ authentication pre-shared-key key "<PSK_DO_COFRE_DE_SEGREDOS>"
+set network ike gateway GW-MATRIZ local-id id 198.51.100.10 type ipaddr
+set network ike gateway GW-MATRIZ peer-id id 203.0.113.10 type ipaddr
 set network ike gateway GW-MATRIZ protocol version ikev2
 set network ike gateway GW-MATRIZ protocol ikev2 ike-crypto-profile IKE-AES256-SHA256
 set network ike gateway GW-MATRIZ protocol ikev2 dpd enable yes interval 10
@@ -21,7 +24,7 @@ set network ike gateway GW-MATRIZ local-address interface ethernet1/1 ip 198.51.
 set network ike gateway GW-MATRIZ peer-address ip 203.0.113.10
 set network ike gateway GW-MATRIZ protocol-common nat-traversal enable yes
 
-# 4. Tunel IPSec e Proxy IDs compativeis com Phase 2 do FortiGate
+# 4. Tunel IPSec e Proxy IDs simetricos aos seletores Phase 2 do FortiGate
 set network tunnel ipsec VPN-MATRIZ auto-key ike-gateway GW-MATRIZ
 set network tunnel ipsec VPN-MATRIZ auto-key ipsec-crypto-profile IPSEC-AES256-SHA256
 set network tunnel ipsec VPN-MATRIZ tunnel-interface tunnel.1
@@ -31,11 +34,15 @@ set network tunnel ipsec VPN-MATRIZ auto-key proxy-id PROXY-MATRIZ-FILIAL local 
 # 5. Rota estatica para rede da Matriz via tunnel.1
 set network virtual-router default routing-table ip static-route TO-MATRIZ destination 10.10.0.0/16 interface tunnel.1 nexthop ip-address 169.255.1.1
 
-# 6. Objetos e Politicas de Seguranca (TRUST <-> VPN-ZONE)
+# 6. Objetos de endereco e politica explicita de No-NAT (posicionada no topo antes do NAT de internet)
 set address LAN_FILIAL ip-netmask 10.20.0.0/16
 set address LAN_MATRIZ ip-netmask 10.10.0.0/16
-set rulebase security rules ALLOW-TRUST-TO-VPN from TRUST to VPN-ZONE source LAN_FILIAL destination LAN_MATRIZ application any service any action allow
-set rulebase security rules ALLOW-VPN-TO-TRUST from VPN-ZONE to TRUST source LAN_MATRIZ destination LAN_FILIAL application any service any action allow
+set rulebase nat rules NO-NAT-VPN from TRUST to VPN-ZONE source LAN_FILIAL destination LAN_MATRIZ service any nat-type ipv4
+move rulebase nat rules NO-NAT-VPN top
+
+# 7. Politicas de seguranca (restritas aos servicos necessarios em producao)
+set rulebase security rules ALLOW-TRUST-TO-VPN from TRUST to VPN-ZONE source LAN_FILIAL destination LAN_MATRIZ application [ssl ping] service application-default action allow
+set rulebase security rules ALLOW-VPN-TO-TRUST from VPN-ZONE to TRUST source LAN_MATRIZ destination LAN_FILIAL application [ssl ping] service application-default action allow
 
 commit
 exit
