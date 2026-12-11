@@ -17,6 +17,7 @@ Todas as alterações relevantes deste projeto estão registradas neste arquivo.
 
 ### Adicionado
 - 9 testes de regressão cobrindo `R01`–`R07`, `R10` e `R13`, elevando a suíte para **42 testes** em `pytest -v`.
+- Evidências de homologação da `v1.2.1` no GNS3 (`docs/18` a `docs/23`): horário local na métrica **Última Consulta**, conformidade aprovada, invalidação automática ao editar parâmetros, idempotência no hostname e geração/validação de backup com manifesto SHA-256 sanitizado.
 
 ## [1.2.0] - 2026-12-11
 

@@ -151,4 +151,4 @@ Validação realizada na interface Streamlit em execução limpa (`http://127.0.
 
 ## Controle de Versões e CI
 
-O repositório utiliza commits semânticos (`feat:`, `fix:`, `docs:`, `test:`, `ci:`), registro no [CHANGELOG.md](CHANGELOG.md), tags de release (`v1.0.0`, `v1.1.0`) e pipeline GitHub Actions (`.github/workflows/ci.yml`).
+O repositório utiliza commits semânticos (`feat:`, `fix:`, `docs:`, `test:`, `ci:`, `chore:`), registro no [CHANGELOG.md](CHANGELOG.md), tags de release (`v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.2.1`) e pipeline GitHub Actions (`.github/workflows/ci.yml`).
