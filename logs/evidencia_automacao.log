@@ -1,0 +1,25 @@
+2026-12-10 19:58:18,477 [INFO] [vlan_configurada] VLAN 20 (VOZ) configurada e validada no switch SW-LAB-01. Porta associada: Et0/2.
+2026-12-10 19:58:18,479 [WARNING] [validacao_remocao_vlan] A VLAN 99 e usada para gerencia SSH do switch e nao pode ser removida.
+2026-12-10 19:58:47,718 [INFO] [vlan_removida] VLAN 20 removida e validada no switch SW-LAB-01.
+2026-12-10 20:18:56,527 [WARNING] [validacao_vlan] Use apenas letras, numeros, hifen (-) ou underline (_), sem espacos.
+2026-12-10 20:19:48,708 [WARNING] [validacao_vlan] Use apenas letras, numeros, hifen (-) ou underline (_), sem espacos.
+2026-12-10 20:20:13,001 [WARNING] [validacao_vlan] Use apenas letras, numeros, hifen (-) ou underline (_), sem espacos.
+2026-12-10 20:20:14,302 [WARNING] [validacao_vlan] Use apenas letras, numeros, hifen (-) ou underline (_), sem espacos.
+2026-12-10 20:20:18,716 [WARNING] [validacao_vlan] Use apenas letras, numeros, hifen (-) ou underline (_), sem espacos.
+2026-12-10 20:20:25,787 [WARNING] [validacao_vlan] Use apenas letras, numeros, hifen (-) ou underline (_), sem espacos.
+2026-12-10 20:21:49,326 [INFO] [vlan_configurada] VLAN 20 (VLAN_VOZ) configurada e validada no switch SW-LAB-01. Porta associada: Ethernet0/2.
+2026-12-10 20:23:21,090 [WARNING] [validacao_vlan] Use apenas letras, numeros, hifen (-) ou underline (_), sem espacos.
+2026-12-10 20:23:33,086 [INFO] [vlan_configurada] VLAN 50 (VLAN_SEGURANCA) configurada e validada no switch SW-LAB-01. Porta associada: Ethernet0/3.
+2026-12-10 20:36:44,823 [ERROR] [backup_tftp_switch] Falha ao enviar backup do switch para TFTP (10.77.77.1): %Error:Insecure configurations are not permitted in secure mode. To proceed, set the system mode to insecure using the command system mode insecure, and then try again.
+Module: IFS, Command: copy running-config tftp://10.77.77.1/teste_switch.cfg , Reason: Usage of weak file transfer protocol like FTP/TFTP/RCP/HTTP, Remediation: Use secure File Transfer protocol like SFTP/HTTPS/SCP
+%ERROR: Security policy check failed, configuration can't be applied
+2026-12-10 20:37:16,222 [ERROR] [backup_tftp_app] Erro de rede TFTP ao enviar para 192.168.139.128:6969: timed out
+2026-12-10 21:13:51,256 [WARNING] [validacao_conformidade] 1 divergencia(s) detectada(s) no switch SW-LAB-01.
+2026-12-10 21:15:05,254 [WARNING] [validacao_conformidade] 1 divergencia(s) detectada(s) no switch SW-LAB-01.
+2026-12-10 21:16:16,171 [INFO] [hostname_alterado] Hostname alterado de 'SW-LAB-01' para 'SWITCH_AUTOMACAO' e validado.
+2026-12-10 21:16:43,765 [INFO] [validacao_conformidade] Switch SWITCH_AUTOMACAO em conformidade com a configuracao desejada.
+2026-12-10 23:34:33,447 [INFO] [vlan_removida] VLAN 50 removida e validada no switch SWITCH_AUTOMACAO.
+2026-12-10 23:34:35,000 [WARNING] [validacao_conformidade] 1 divergencia(s) detectada(s) no switch SWITCH_AUTOMACAO.
+2026-12-10 23:35:03,448 [INFO] [vlan_configurada] VLAN 50 (VLAN_SEGURANCA) configurada e validada no switch SWITCH_AUTOMACAO. Porta associada: Et0/3.
+2026-12-10 23:35:05,462 [INFO] [validacao_conformidade] Switch SWITCH_AUTOMACAO em conformidade com a configuracao desejada.
+2026-12-10 23:35:06,756 [INFO] [backup] Backup salvo em SWITCH_AUTOMACAO_final_20261210_233506.cfg
