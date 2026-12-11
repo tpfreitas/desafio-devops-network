@@ -77,10 +77,16 @@ def _fg_request(method: str, url: str, token: str, payload: dict | None = None) 
     return data
 
 
-def configure_fortigate(fg_host: str, token: str, psk: str, spec: dict) -> list[tuple[str, str]]:
-    """Cria Phase 1 e Phase 2 no FortiGate e retorna a lista de objetos para rollback seletivo."""
+def configure_fortigate(
+    fg_host: str,
+    token: str,
+    psk: str,
+    spec: dict,
+    created_objects: list[tuple[str, str]] | None = None,
+) -> list[tuple[str, str]]:
+    """Cria Phase 1 e Phase 2 no FortiGate registrando imediatamente cada objeto para rollback."""
     base_url = f"https://{fg_host}/api/v2/cmdb"
-    created: list[tuple[str, str]] = []
+    created = created_objects if created_objects is not None else []
 
     p1_name = spec["tunnel_name"]
     phase1 = {
@@ -123,13 +129,33 @@ def configure_fortigate(fg_host: str, token: str, psk: str, spec: dict) -> list[
     return created
 
 
-def rollback_fortigate(fg_host: str, token: str, created_objects: list[tuple[str, str]]) -> None:
+def rollback_fortigate(
+    fg_host: str,
+    token: str,
+    created_objects: list[tuple[str, str]],
+) -> dict[str, object]:
+    """Reverte na ordem inversa apenas os objetos criados nesta execucao e informa o status."""
+    if not created_objects:
+        return {"status": "nao_aplicavel", "reverted": [], "failed": []}
+
     base_url = f"https://{fg_host}/api/v2/cmdb"
+    reverted: list[tuple[str, str]] = []
+    failed: list[tuple[str, str, str]] = []
     for resource, name in reversed(created_objects):
         try:
             _fg_request("DELETE", f"{base_url}/{resource}/{name}", token)
+            reverted.append((resource, name))
         except Exception as exc:
+            failed.append((resource, name, str(exc)))
             print(f"[WARNING] Falha ao remover {resource}/{name} no rollback FortiGate: {exc}")
+
+    if not failed:
+        status = "concluido"
+    elif reverted:
+        status = "parcial"
+    else:
+        status = "falhou"
+    return {"status": status, "reverted": reverted, "failed": failed}
 
 
 def _parse_panos_xml(xml_text: str) -> ET.Element:
@@ -160,6 +186,7 @@ def configure_paloalto_and_commit(
     resp.raise_for_status()
     _parse_panos_xml(resp.text)
 
+    print("[INFO] PAN-OS: commit solicitado na API XML.")
     commit_resp = requests.post(
         endpoint,
         data={"type": "commit", "cmd": "<commit></commit>", "key": api_key},
@@ -168,10 +195,18 @@ def configure_paloalto_and_commit(
     commit_resp.raise_for_status()
     commit_root = _parse_panos_xml(commit_resp.text)
     job_node = commit_root.find(".//job")
-    if job_node is None or not job_node.text:
-        return "OK"
+    if job_node is None or not (job_node.text and job_node.text.strip()):
+        msg_text = " ".join(t.strip() for t in commit_root.itertext() if t.strip()).lower()
+        if "there are no changes to commit" in msg_text or "no changes to commit" in msg_text:
+            print("[INFO] PAN-OS: resposta legitima sem alteracoes pendentes para commit.")
+            return "NO_CHANGES"
+        raise RuntimeError(
+            "PAN-OS retornou resposta inesperada de commit sem identificador de job: "
+            f"{commit_resp.text.strip()}"
+        )
 
     job_id = job_node.text.strip()
+    print(f"[INFO] PAN-OS: commit job {job_id} enfileirado.")
     deadline = time.time() + poll_timeout
     while time.time() < deadline:
         job_resp = requests.get(
@@ -186,7 +221,8 @@ def configure_paloalto_and_commit(
         if status == "FIN":
             if result != "OK":
                 raise RuntimeError(f"Job de commit {job_id} falhou no PAN-OS com resultado '{result}'.")
-            return result
+            print(f"[INFO] PAN-OS: commit job {job_id} concluido com sucesso (result=OK).")
+            return "COMMIT_OK"
         time.sleep(2)
 
     raise TimeoutError(f"Timeout aguardando conclusao do commit job {job_id} no PAN-OS.")
@@ -233,18 +269,41 @@ def main() -> None:
 
     created_fg: list[tuple[str, str]] = []
     try:
-        created_fg = configure_fortigate(fg_host, fg_token, psk, VPN_SPEC)
-        configure_paloalto_and_commit(pa_host, pa_key, VPN_SPEC)
+        configure_fortigate(fg_host, fg_token, psk, VPN_SPEC, created_objects=created_fg)
+        commit_status = configure_paloalto_and_commit(pa_host, pa_key, VPN_SPEC)
 
         time.sleep(10)
         if not verify_both_tunnels(fg_host, fg_token, pa_host, pa_key, VPN_SPEC["tunnel_name"]):
             raise RuntimeError("SA IPSec nao confirmada nos dois firewalls dentro da janela esperada.")
 
-        send_alert("INFO", cid, f"VPN {VPN_SPEC['tunnel_name']} provisionada e validada.", webhook_url)
+        send_alert(
+            "INFO",
+            cid,
+            f"VPN {VPN_SPEC['tunnel_name']} provisionada e validada (PAN-OS: {commit_status}).",
+            webhook_url,
+        )
     except Exception as exc:
         if created_fg:
-            rollback_fortigate(fg_host, fg_token, created_fg)
-        send_alert("ERROR", cid, f"Falha no provisionamento da VPN (rollback seletivo acionado): {exc}", webhook_url)
+            send_alert(
+                "WARNING",
+                cid,
+                f"Rollback seletivo no FortiGate iniciado para {len(created_fg)} objeto(s).",
+                webhook_url,
+            )
+            rb = rollback_fortigate(fg_host, fg_token, created_fg)
+            if rb["status"] == "concluido":
+                rb_msg = f"rollback concluido ({len(rb['reverted'])} objeto(s) revertido(s))"
+            elif rb["status"] == "parcial":
+                rb_msg = (
+                    f"rollback parcial ({len(rb['reverted'])} revertido(s), "
+                    f"{len(rb['failed'])} falha(s))"
+                )
+            else:
+                rb_msg = f"rollback falhou ({len(rb['failed'])} objeto(s) nao revertido(s))"
+        else:
+            rb_msg = "rollback nao aplicavel (nenhum objeto criado no FortiGate antes da falha)"
+
+        send_alert("ERROR", cid, f"Falha no provisionamento da VPN [{rb_msg}]: {exc}", webhook_url)
         raise
 
 
