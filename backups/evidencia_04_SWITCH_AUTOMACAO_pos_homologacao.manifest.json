@@ -1,0 +1,66 @@
+{
+  "hostname": "SWITCH_AUTOMACAO",
+  "target": "VM_GNS3:2222",
+  "tag": "pos_homologacao",
+  "created_at": "2026-12-11T00:53:37-03:00",
+  "backup_file": "evidencia_04_SWITCH_AUTOMACAO_pos_homologacao.cfg",
+  "sha256": "cbb1273da5a8611315a6ced599bf244eb3aef8c3a49cfe78f17239cac35ea1c4",
+  "size_bytes": 5167,
+  "vlans": [
+    {
+      "id": 1,
+      "name": "default",
+      "status": "active",
+      "ports": "Et1/0, Et1/1, Et1/2, Et1/3, Et2/0, Et2/1, Et2/2, Et2/3, Et3/0, Et3/1, Et3/2, Et3/3"
+    },
+    {
+      "id": 10,
+      "name": "VLAN_DADOS",
+      "status": "active",
+      "ports": "Et0/1"
+    },
+    {
+      "id": 20,
+      "name": "VLAN_VOZ",
+      "status": "active",
+      "ports": "Et0/2"
+    },
+    {
+      "id": 50,
+      "name": "VLAN_SEGURANCA",
+      "status": "active",
+      "ports": "Et0/3"
+    },
+    {
+      "id": 99,
+      "name": "GERENCIA",
+      "status": "active",
+      "ports": "Et0/0"
+    },
+    {
+      "id": 1002,
+      "name": "fddi-default",
+      "status": "act/unsup",
+      "ports": ""
+    },
+    {
+      "id": 1003,
+      "name": "token-ring-default",
+      "status": "act/unsup",
+      "ports": ""
+    },
+    {
+      "id": 1004,
+      "name": "fddinet-default",
+      "status": "act/unsup",
+      "ports": ""
+    },
+    {
+      "id": 1005,
+      "name": "trnet-default",
+      "status": "act/unsup",
+      "ports": ""
+    }
+  ],
+  "vlan_storage_note": "No Cisco IOS/IOL, o banco de VLANs (vlan.dat) e armazenado separadamente do running-config/startup-config; este manifesto registra o snapshot das VLANs para rastreabilidade."
+}

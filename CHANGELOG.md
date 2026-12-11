@@ -5,7 +5,7 @@ Todas as alterações relevantes deste projeto estão registradas neste arquivo.
 ## [Unreleased] - Branch `fix/technical-review`
 
 ### Corrigido
-- `desired_config.json`: ajustado padrão esperado para `VLAN_DADOS` (VLAN 10), `VLAN_VOZ` (VLAN 20) e `VLAN_SEGURANÇA` (VLAN 50), mantendo `SWITCH_AUTOMACAO` e VLAN `99` (`GERENCIA`).
+- `desired_config.json`: ajustado padrão esperado para `VLAN_DADOS` (VLAN 10), `VLAN_VOZ` (VLAN 20) e `VLAN_SEGURANCA` (VLAN 50, após prova empírica no GNS3 de que o Cisco IOS-XE 26.02.1 aceita apenas ASCII de 7 bits e rejeita `Ç`), mantendo `SWITCH_AUTOMACAO` e VLAN `99` (`GERENCIA`).
 - `src/validators.py`: suporte ao caractere `Ç`/`ç` em nomes de VLAN, rejeição estrita de saídas vazias/inválidas da CLI, validação estrita de `desired_config.json` sem fallback silencioso e função de sanitização de segredos.
 - `src/config.py`: `allow_agent=False` e `use_keys=False` no Netmiko para evitar esgotamento de tentativas SSH no IOS-XE, validação prévia de credenciais obrigatórias e suporte opcional a `SSH_STRICT_HOST_KEY` / `SSH_KNOWN_HOSTS`.
 - `src/switch_client.py`: validação antes da gravação, verificação efetiva de retorno e `startup-config` na persistência, idempotência com aplicação apenas de diff, lock por equipamento, `correlation_id`, rastreamento de estágios parciais, backup atômico não vazio com manifesto JSON/SHA-256 e validação canônica da interface de gerência.
@@ -16,6 +16,7 @@ Todas as alterações relevantes deste projeto estão registradas neste arquivo.
 
 ### Adicionado
 - Suíte ampliada para 33 testes automatizados incluindo `tests/test_switch_client.py` e `tests/test_app.py` (`AppTest`).
+- Evidências de homologação real pós-reinício no GNS3 (`evidencia_04_SWITCH_AUTOMACAO_pos_homologacao.cfg`, manifesto SHA-256/VLANs e logs atualizados em `logs/`).
 
 ## [1.1.0] - 2026-12-10
 
