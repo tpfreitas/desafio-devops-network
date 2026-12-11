@@ -5,6 +5,8 @@ __pycache__/
 .env
 backups/*.cfg
 !backups/evidencia_*.cfg
+backups/*.manifest.json
+!backups/evidencia_*.manifest.json
 backups/*.txt
 logs/*.log
 !logs/evidencia_*.log

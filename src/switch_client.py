@@ -592,7 +592,8 @@ class CiscoSwitchClient:
                 backup_path, manifest_path, _ = self._save_backup_from_conn(conn, tag=f"pre_vlan_{vlan_id}")
                 stages["backup_created"] = True
 
-                cli_output = conn.send_config_set(commands)
+                has_non_ascii = any(ord(ch) > 127 for cmd in commands for ch in cmd)
+                cli_output = conn.send_config_set(commands, cmd_verify=not has_non_ascii)
                 cli_err = has_cli_error(cli_output)
                 if cli_err:
                     raise SwitchAutomationError(
