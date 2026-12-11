@@ -12,50 +12,44 @@ if str(ROOT_DIR) not in sys.path:
 from src.alerts import read_recent_events
 from src.config import BACKUPS_DIR, BASE_DIR, SwitchConfig
 from src.switch_client import CiscoSwitchClient, SwitchAutomationError
-from src.validators import RESERVED_VLANS
+from src.validators import (
+    RESERVED_VLANS,
+    load_desired_config_file,
+    sanitize_config_text,
+    short_interface_name,
+    validate_desired_config_data,
+)
 
 DESIRED_CONFIG_PATH = BASE_DIR / "desired_config.json"
 
-
-def load_desired_config() -> dict:
-    if DESIRED_CONFIG_PATH.exists():
-        try:
-            return json.loads(DESIRED_CONFIG_PATH.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            pass
-    return {
-        "hostname": "SWITCH_AUTOMACAO",
-        "vlans": [
-            {"id": 10, "name": "DADOS_TI", "ports": "Et0/1"},
-            {"id": 99, "name": "GERENCIA", "ports": "Et0/0"},
-        ],
-    }
-
-st.set_page_config(page_title="Automacao Switch Cisco", layout="wide")
+st.set_page_config(page_title="Automação Switch Cisco", layout="wide")
 
 
 def get_client_from_sidebar() -> CiscoSwitchClient:
     defaults = SwitchConfig.from_env()
     with st.sidebar:
-        st.header("Conexao com o Switch")
+        st.header("Conexão com o Switch")
         host = st.text_input("IP / Host", value=defaults.host)
         port = st.number_input("Porta SSH", min_value=1, max_value=65535, value=defaults.port)
-        username = st.text_input("Usuario SSH", value=defaults.username)
+        username = st.text_input("Usuário SSH", value=defaults.username)
         password = st.text_input("Senha SSH", value=defaults.password, type="password")
         secret = st.text_input("Senha Enable", value=defaults.secret, type="password")
-        mgmt_vlan = st.number_input(
-            "VLAN de Gerencia (protegida)",
+        st.number_input(
+            "VLAN de Gerência (protegida)",
             min_value=1,
             max_value=4094,
             value=defaults.mgmt_vlan_id,
+            disabled=True,
+            help="Definida no inventário (.env: MGMT_VLAN_ID) para impedir alteração ou remoção acidental.",
         )
         webhook_url = st.text_input(
             "Webhook de Alertas (opcional)",
             value=defaults.webhook_url,
+            type="password",
             placeholder="https://discord.com/api/webhooks/...",
         )
         tftp_server = st.text_input(
-            "Servidor TFTP padrao (opcional)",
+            "Servidor TFTP padrão (opcional)",
             value=defaults.tftp_server,
             placeholder="Ex: 10.77.77.1 ou 192.168.1.10",
         )
@@ -67,45 +61,87 @@ def get_client_from_sidebar() -> CiscoSwitchClient:
         username=username.strip(),
         password=password,
         secret=secret,
-        mgmt_vlan_id=int(mgmt_vlan),
+        mgmt_vlan_id=defaults.mgmt_vlan_id,
         webhook_url=webhook_url.strip(),
         tftp_server=tftp_server.strip(),
         tftp_port=int(tftp_port),
+        ssh_strict=defaults.ssh_strict,
+        ssh_known_hosts=defaults.ssh_known_hosts,
     )
     return CiscoSwitchClient(cfg)
 
 
-def refresh_state(client: CiscoSwitchClient) -> None:
+def invalidate_cached_results() -> None:
+    st.session_state.pop("switch_state", None)
+    st.session_state.pop("last_compliance", None)
+
+
+def refresh_state(client: CiscoSwitchClient) -> bool:
     try:
         with st.spinner("Consultando estado atual do switch via SSH..."):
-            st.session_state["switch_state"] = client.get_state()
-            st.session_state["last_error"] = ""
+            state = client.get_state()
+        st.session_state["switch_state"] = state
+        st.session_state["state_target"] = client.target_label
+        st.session_state["last_error"] = ""
+        return True
     except SwitchAutomationError as exc:
+        invalidate_cached_results()
         st.session_state["last_error"] = str(exc)
+        return False
+
+
+def _render_stage_summary(res: dict) -> None:
+    stages = res.get("stages") or {}
+    if not res.get("changed", True):
+        st.info("Idempotência: o switch já estava conforme e persistido; nenhuma escrita foi necessária.")
+        return
+
+    parts = []
+    if stages.get("backup_created"):
+        parts.append("Backup gerado")
+    if stages.get("applied"):
+        parts.append("Aplicado via CLI")
+    if stages.get("validated_running"):
+        parts.append("Validado em running-config")
+    if stages.get("saved_startup") and stages.get("persisted"):
+        parts.append("Persistido em NVRAM/startup")
+    if parts:
+        st.caption("Etapas concluídas: " + " → ".join(parts))
+    if res.get("backup_path"):
+        st.caption(f"Backup pré-alteração: `{Path(res['backup_path']).name}`")
+    if res.get("persistence_note"):
+        st.caption(res["persistence_note"])
 
 
 def main() -> None:
-    st.title("Painel de Automacao - Switch Cisco (GNS3)")
-    st.caption("Gerenciamento de VLANs e Hostname com backup automatico, validacao e alertas.")
+    st.title("Painel de Automação — Switch Cisco (GNS3)")
+    st.caption("Gerenciamento de VLANs e Hostname com backup automático, validação, persistência e alertas.")
 
     client = get_client_from_sidebar()
 
+    prev_target = st.session_state.get("state_target")
+    if prev_target and prev_target != client.target_label:
+        invalidate_cached_results()
+        st.session_state["state_target"] = client.target_label
+
     with st.sidebar:
         if st.button("Conectar e Atualizar Dados", type="primary"):
+            st.session_state.pop("last_compliance", None)
             refresh_state(client)
 
-    if "switch_state" not in st.session_state:
-        st.info("Clique em 'Conectar e Atualizar Dados' na barra lateral para carregar o switch.")
+    if "switch_state" not in st.session_state and not st.session_state.get("last_error"):
+        st.info("Clique em 'Conectar e Atualizar Dados' na barra lateral para consultar o switch.")
 
     if st.session_state.get("last_error"):
         st.error(st.session_state["last_error"])
 
     state = st.session_state.get("switch_state")
     if state:
-        col1, col2, col3 = st.columns(3)
+        col1, col2, col3, col4 = st.columns(4)
         col1.metric("Hostname Atual", state["hostname"])
-        col2.metric("Endereco SSH", f"{client.config.host}:{client.config.port}")
+        col2.metric("Equipamento", state.get("target", client.target_label))
         col3.metric("Total de VLANs", len(state["vlans"]))
+        col4.metric("Última Consulta", state.get("queried_at", "-")[-8:])
 
     tab_estado, tab_hostname, tab_vlans, tab_conformidade, tab_logs = st.tabs(
         ["Estado e Backups", "Alterar Hostname", "Gerenciar VLANs", "Validar Conformidade", "Alertas e Logs"]
@@ -114,20 +150,24 @@ def main() -> None:
     with tab_estado:
         if state:
             st.subheader("VLANs configuradas no switch")
+            st.caption(f"Origem: `{state.get('target', client.target_label)}` | Consultado em: `{state.get('queried_at', '-')}`")
             st.dataframe(state["vlans"], hide_index=True)
 
-            with st.expander("Saida bruta de 'show vlan brief'"):
+            with st.expander("Saída bruta de 'show vlan brief'"):
                 st.code(state["raw_vlan_brief"], language="text")
         else:
-            st.write("Nenhum dado carregado ainda.")
+            st.write("Nenhum dado ativo carregado no momento.")
 
         st.divider()
-        st.subheader("Backup manual, envio TFTP e comparacao")
+        st.subheader("Backup manual, envio TFTP e comparação")
         if st.button("Gerar Backup Agora"):
             try:
-                with st.spinner("Salvando running-config..."):
+                with st.spinner("Salvando running-config e manifesto das VLANs..."):
                     res = client.create_backup(tag="manual")
-                st.success(f"Backup salvo com sucesso: {Path(res['backup_path']).name}")
+                st.success(
+                    f"Backup salvo com sucesso: {Path(res['backup_path']).name} "
+                    f"(manifesto: {Path(res['manifest_path']).name})"
+                )
             except SwitchAutomationError as exc:
                 st.error(str(exc))
 
@@ -142,20 +182,20 @@ def main() -> None:
                     placeholder="Ex: 10.77.77.1",
                 )
                 tftp_mode = st.radio(
-                    "Metodo de envio",
+                    "Método de envio",
                     [
-                        "Pela Aplicacao Python (arquivo salvo em backups/)",
+                        "Pela Aplicação Python (arquivo salvo em backups/)",
                         "Direto do Switch (copy running-config tftp:)",
                     ],
-                    help="No Cisco IOS-XE em modo seguro, o comando TFTP direto no switch pode ser bloqueado; o modo Aplicacao Python envia o arquivo .cfg salvo via SSH.",
+                    help="No Cisco IOS-XE em modo seguro, o comando TFTP direto no switch pode ser bloqueado; o modo Aplicação Python envia o arquivo .cfg salvo via SSH.",
                 )
                 selected_for_tftp = st.selectbox(
-                    "Arquivo local (usado no modo Aplicacao)",
+                    "Arquivo local (usado no modo Aplicação)",
                     names if names else ["(gere um backup local primeiro)"],
                 )
                 remote_name = st.text_input(
                     "Nome do arquivo no servidor TFTP (opcional)",
-                    placeholder="Deixe vazio para usar o nome automatico",
+                    placeholder="Deixe vazio para usar o nome automático",
                 )
                 sub_tftp = st.form_submit_button("Enviar Backup para TFTP")
 
@@ -191,24 +231,43 @@ def main() -> None:
         if backup_files:
             selected = st.selectbox("Visualizar arquivo de backup", names)
             selected_path = BACKUPS_DIR / selected
-            content = selected_path.read_text(encoding="utf-8")
+            raw_content = selected_path.read_text(encoding="utf-8")
+            sanitized_content = sanitize_config_text(raw_content)
+
+            show_raw = st.checkbox(
+                "Exibir conteúdo bruto sem mascarar segredos (uso restrito ao laboratório)",
+                value=False,
+            )
+            displayed_content = raw_content if show_raw else sanitized_content
+
             st.download_button(
-                "Baixar backup selecionado",
-                data=content,
+                "Baixar backup selecionado (sanitizado)" if not show_raw else "Baixar backup bruto selecionado",
+                data=displayed_content,
                 file_name=selected,
                 mime="text/plain",
             )
-            st.code(content, language="text")
+            st.code(displayed_content, language="text")
+
+            manifest_candidate = selected_path.with_suffix(".manifest.json")
+            if manifest_candidate.is_file():
+                with st.expander("Manifesto complementar (hash SHA-256 e snapshot de VLANs)"):
+                    st.code(manifest_candidate.read_text(encoding="utf-8"), language="json")
 
             if len(names) >= 2:
                 with st.expander("Comparar dois backups (diff)"):
                     c1, c2 = st.columns(2)
                     b_old = c1.selectbox("Backup anterior", names, index=1)
                     b_new = c2.selectbox("Backup recente", names, index=0)
+                    old_lines = sanitize_config_text(
+                        (BACKUPS_DIR / b_old).read_text(encoding="utf-8")
+                    ).splitlines()
+                    new_lines = sanitize_config_text(
+                        (BACKUPS_DIR / b_new).read_text(encoding="utf-8")
+                    ).splitlines()
                     diff_lines = list(
                         difflib.unified_diff(
-                            (BACKUPS_DIR / b_old).read_text(encoding="utf-8").splitlines(),
-                            (BACKUPS_DIR / b_new).read_text(encoding="utf-8").splitlines(),
+                            old_lines,
+                            new_lines,
                             fromfile=b_old,
                             tofile=b_new,
                             lineterm="",
@@ -217,7 +276,7 @@ def main() -> None:
                     if diff_lines:
                         st.code("\n".join(diff_lines), language="diff")
                     else:
-                        st.info("Os dois backups selecionados possuem configuracoes identicas.")
+                        st.info("Os dois backups selecionados possuem configurações idênticas.")
 
     with tab_hostname:
         st.subheader("Alterar Hostname do Switch")
@@ -226,21 +285,24 @@ def main() -> None:
             new_hostname = st.text_input(
                 "Novo Hostname",
                 value=current_host,
-                placeholder="Ex: SW-CORE-LAB01",
+                placeholder="Ex: SWITCH_AUTOMACAO",
             )
-            submitted = st.form_submit_button("Aplicar Hostname (com Backup e Validacao)")
+            submitted = st.form_submit_button("Aplicar Hostname (com Backup, Validação e Persistência)")
 
         if submitted:
+            st.session_state.pop("last_compliance", None)
             try:
-                with st.spinner("Fazendo backup, aplicando hostname e validando..."):
+                with st.spinner("Validando, salvando backup, aplicando hostname e confirmando persistência..."):
                     res = client.configure_hostname(new_hostname)
-                st.success(
-                    f"Hostname alterado de '{res['old_hostname']}' para '{res['new_hostname']}' "
-                    f"e validado no switch."
-                )
-                st.caption(f"Backup pre-alteracao: {Path(res['backup_path']).name}")
+                if res.get("changed"):
+                    st.success(
+                        f"Hostname alterado de '{res['old_hostname']}' para '{res['new_hostname']}', "
+                        "validado em running-config e confirmado em startup-config."
+                    )
+                _render_stage_summary(res)
                 refresh_state(client)
             except SwitchAutomationError as exc:
+                st.session_state["last_error"] = str(exc)
                 st.error(str(exc))
 
     with tab_vlans:
@@ -251,12 +313,16 @@ def main() -> None:
             available_ifaces = [""]
             if state:
                 available_ifaces.extend(
-                    [i for i in state["interfaces"] if i.lower() not in {"et0/0", "ethernet0/0"}]
+                    [
+                        i
+                        for i in state["interfaces"]
+                        if short_interface_name(i).lower() != "et0/0"
+                    ]
                 )
 
             with st.form("form_vlan_add"):
                 vlan_id = st.number_input("ID da VLAN (2 a 4094)", min_value=2, max_value=4094, value=10)
-                vlan_name = st.text_input("Nome da VLAN", placeholder="Ex: DADOS_TI")
+                vlan_name = st.text_input("Nome da VLAN", placeholder="Ex: VLAN_DADOS ou VLAN_SEGURANÇA")
                 iface = st.selectbox(
                     "Associar porta em modo access (opcional)",
                     available_ifaces,
@@ -264,16 +330,19 @@ def main() -> None:
                 sub_add = st.form_submit_button("Aplicar VLAN")
 
             if sub_add:
+                st.session_state.pop("last_compliance", None)
                 try:
-                    with st.spinner("Fazendo backup, criando VLAN e validando..."):
+                    with st.spinner("Validando, salvando backup, aplicando VLAN e confirmando persistência..."):
                         res = client.configure_vlan(int(vlan_id), vlan_name, interface=iface)
-                    st.success(
-                        f"VLAN {res['vlan']['id']} ({res['vlan']['name']}) validada com status "
-                        f"'{res['vlan']['status']}'."
-                    )
-                    st.caption(f"Backup pre-alteracao: {Path(res['backup_path']).name}")
+                    if res.get("changed"):
+                        st.success(
+                            f"VLAN {res['vlan']['id']} ({res['vlan']['name']}) validada com status "
+                            f"'{res['vlan']['status']}' e gravada."
+                        )
+                    _render_stage_summary(res)
                     refresh_state(client)
                 except SwitchAutomationError as exc:
+                    st.session_state["last_error"] = str(exc)
                     st.error(str(exc))
 
         with col_del:
@@ -294,28 +363,40 @@ def main() -> None:
                 sub_del = st.form_submit_button("Remover VLAN")
 
             if sub_del:
+                st.session_state.pop("last_compliance", None)
                 try:
-                    with st.spinner("Fazendo backup, removendo VLAN e validando..."):
+                    with st.spinner("Validando, salvando backup, removendo VLAN e gravando..."):
                         res = client.remove_vlan(int(del_id))
-                    st.success(f"VLAN {res['removed_vlan_id']} removida e validada.")
-                    st.caption(f"Backup pre-alteracao: {Path(res['backup_path']).name}")
+                    if res.get("changed"):
+                        st.success(f"VLAN {res['removed_vlan_id']} removida, validada e gravada.")
+                    _render_stage_summary(res)
                     refresh_state(client)
                 except SwitchAutomationError as exc:
+                    st.session_state["last_error"] = str(exc)
                     st.error(str(exc))
 
     with tab_conformidade:
-        st.subheader("Validacao de Configuracao (Desejada vs. Switch Atual)")
+        st.subheader("Validação de Configuração (Desejada vs. Switch Atual)")
         st.caption(
-            "Compara o hostname e as VLANs atuais do switch com o padrao esperado e alerta configuracoes fora do padrao."
+            "Compara o hostname e as VLANs atuais do switch com o padrão definido em desired_config.json."
         )
-        desired = load_desired_config()
+
+        desired_error = ""
+        try:
+            desired = load_desired_config_file(DESIRED_CONFIG_PATH, mgmt_vlan_id=client.config.mgmt_vlan_id)
+        except ValueError as exc:
+            desired_error = str(exc)
+            desired = {"hostname": "", "vlans": []}
+
+        if desired_error:
+            st.error(f"Erro no arquivo de padrão desejado ({DESIRED_CONFIG_PATH.name}): {desired_error}")
 
         exp_hostname = st.text_input(
             "Hostname esperado",
-            value=desired.get("hostname", "SWITCH_AUTOMACAO"),
+            value=desired.get("hostname", ""),
             key="compliance_hostname",
         )
-        st.write("VLANs esperadas no padrao:")
+        st.write("VLANs esperadas no padrão:")
         edited_vlans = st.data_editor(
             desired.get("vlans", []),
             num_rows="dynamic",
@@ -328,60 +409,64 @@ def main() -> None:
             key="compliance_vlans_editor",
         )
         check_extra = st.checkbox(
-            "Alertar se existirem VLANs extras fora do padrao no switch",
+            "Alertar se existirem VLANs extras fora do padrão no switch",
             value=True,
         )
 
         c_save, c_check = st.columns(2)
-        if c_save.button("Salvar Padrao Desejado"):
-            clean_vlans = [
-                {
-                    "id": int(row["id"]),
-                    "name": str(row["name"]).strip(),
-                    "ports": str(row.get("ports") or "").strip(),
-                }
-                for row in edited_vlans
-                if row.get("id") and str(row.get("name") or "").strip()
-            ]
-            payload = {"hostname": exp_hostname.strip(), "vlans": clean_vlans}
-            DESIRED_CONFIG_PATH.write_text(
-                json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
-            st.success(f"Padrao salvo em {DESIRED_CONFIG_PATH.name}.")
-
-        if c_check.button("Verificar Divergencias no Switch", type="primary"):
-            clean_vlans = [
-                {
-                    "id": int(row["id"]),
-                    "name": str(row["name"]).strip(),
-                    "ports": str(row.get("ports") or "").strip(),
-                }
-                for row in edited_vlans
-                if row.get("id") and str(row.get("name") or "").strip()
-            ]
+        if c_save.button("Salvar Padrão Desejado"):
             try:
-                with st.spinner("Comparando configuracao atual do switch com o padrao desejado..."):
+                validated_payload = validate_desired_config_data(
+                    {"hostname": exp_hostname, "vlans": edited_vlans},
+                    mgmt_vlan_id=client.config.mgmt_vlan_id,
+                )
+                tmp_path = DESIRED_CONFIG_PATH.with_name(f".{DESIRED_CONFIG_PATH.name}.tmp")
+                tmp_path.write_text(
+                    json.dumps(validated_payload, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                tmp_path.replace(DESIRED_CONFIG_PATH)
+                st.session_state.pop("last_compliance", None)
+                st.success(f"Padrão validado e salvo em {DESIRED_CONFIG_PATH.name}.")
+            except ValueError as exc:
+                st.error(f"Não foi possível salvar o padrão: {exc}")
+
+        if c_check.button("Verificar Divergências no Switch", type="primary"):
+            try:
+                validated_payload = validate_desired_config_data(
+                    {"hostname": exp_hostname, "vlans": edited_vlans},
+                    mgmt_vlan_id=client.config.mgmt_vlan_id,
+                )
+                with st.spinner("Comparando configuração atual do switch com o padrão desejado..."):
                     comp = client.validate_compliance(
-                        expected_hostname=exp_hostname,
-                        expected_vlans=clean_vlans,
+                        expected_hostname=validated_payload["hostname"],
+                        expected_vlans=validated_payload["vlans"],
                         check_unexpected_vlans=check_extra,
                     )
                 st.session_state["switch_state"] = comp["state"]
+                st.session_state["state_target"] = client.target_label
                 st.session_state["last_compliance"] = comp
-            except SwitchAutomationError as exc:
+                st.session_state["last_error"] = ""
+            except (ValueError, SwitchAutomationError) as exc:
+                invalidate_cached_results()
+                st.session_state["last_error"] = str(exc)
                 st.error(str(exc))
 
         comp = st.session_state.get("last_compliance")
         if comp:
+            st.caption(
+                f"Equipamento: `{comp['state'].get('target', client.target_label)}` | "
+                f"Verificado em: `{comp.get('checked_at', '-')}` | "
+                f"Padrão: `{comp.get('expected_hostname')}` ({len(comp.get('expected_vlans', []))} VLANs)"
+            )
             if comp["compliant"]:
                 st.success(
-                    f"Configuracao em conformidade! O switch '{comp['state']['hostname']}' corresponde ao padrao desejado."
+                    f"Configuração em conformidade! O switch '{comp['state']['hostname']}' corresponde ao padrão desejado."
                 )
             else:
                 divs = comp["divergences"]
                 st.error(
-                    f"ALERTA DE DIVERGENCIA: {len(divs)} configuracao(oes) fora do padrao encontrada(s) no switch!"
+                    f"ALERTA DE DIVERGÊNCIA: {len(divs)} configuração(ões) fora do padrão encontrada(s) no switch!"
                 )
                 for d in divs:
                     st.warning(
@@ -390,7 +475,7 @@ def main() -> None:
                 st.dataframe(divs, hide_index=True)
 
     with tab_logs:
-        st.subheader("Historico de Alertas e Auditoria")
+        st.subheader("Histórico de Alertas e Auditoria")
         events = read_recent_events(limit=50)
         if not events:
             st.info("Nenhum evento registrado ainda.")
