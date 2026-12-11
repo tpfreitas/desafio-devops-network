@@ -1,6 +1,9 @@
+import fcntl
 import hashlib
 import json
 import os
+import re
+import tempfile
 import threading
 import uuid
 from contextlib import contextmanager
@@ -15,10 +18,14 @@ from src.config import BACKUPS_DIR, SwitchConfig
 from src.tftp_client import TftpUploadError, upload_file_tftp
 from src.validators import (
     check_compliance,
+    check_interface_vlan_in_config,
+    check_vlan_table_completeness,
+    find_interfaces_with_access_vlan,
     has_cli_error,
     parse_hostname,
     parse_ip_int_brief,
     parse_vlan_brief,
+    parse_vlan_id_not_found,
     short_interface_name,
     validate_hostname,
     validate_vlan_id,
@@ -75,66 +82,73 @@ class CiscoSwitchClient:
     def _connect(self, correlation_id: str = ""):
         conn = None
         lock = _get_device_lock(self.target_label)
+        safe_target = re.sub(r"[^A-Za-z0-9_.-]+", "_", self.target_label)
+        lock_file = Path(tempfile.gettempdir()) / f"switch_auto_{safe_target}.lock"
         with lock:
-            try:
-                params = self.config.to_netmiko_params()
-            except ValueError as exc:
-                msg = str(exc)
-                notify_event(
-                    "ERROR",
-                    "ssh_config",
-                    msg,
-                    webhook_url=self.config.webhook_url,
-                    correlation_id=correlation_id,
-                )
-                raise SwitchAutomationError(msg, stage="config", correlation_id=correlation_id) from exc
-
-            try:
-                conn = ConnectHandler(**params)
-                conn.enable()
-            except NetmikoAuthenticationException as exc:
-                msg = (
-                    f"Falha de autenticação SSH em {self.target_label}. "
-                    "Verifique usuário, senha e enable secret no arquivo .env."
-                )
-                notify_event(
-                    "ERROR",
-                    "ssh_auth",
-                    msg,
-                    details={"error_type": type(exc).__name__},
-                    webhook_url=self.config.webhook_url,
-                    correlation_id=correlation_id,
-                )
-                raise SwitchAutomationError(msg, stage="transport", correlation_id=correlation_id) from exc
-            except NetmikoTimeoutException as exc:
-                msg = f"Timeout ao conectar em {self.target_label}: {exc}"
-                notify_event(
-                    "ERROR",
-                    "ssh_timeout",
-                    msg,
-                    webhook_url=self.config.webhook_url,
-                    correlation_id=correlation_id,
-                )
-                raise SwitchAutomationError(msg, stage="transport", correlation_id=correlation_id) from exc
-            except Exception as exc:
-                msg = f"Erro de transporte SSH em {self.target_label}: {exc}"
-                notify_event(
-                    "ERROR",
-                    "ssh_error",
-                    msg,
-                    webhook_url=self.config.webhook_url,
-                    correlation_id=correlation_id,
-                )
-                raise SwitchAutomationError(msg, stage="transport", correlation_id=correlation_id) from exc
-
-            try:
-                yield conn
-            finally:
-                if conn is not None:
+            with lock_file.open("a+", encoding="utf-8") as flock_fp:
+                fcntl.flock(flock_fp.fileno(), fcntl.LOCK_EX)
+                try:
                     try:
-                        conn.disconnect()
-                    except Exception:
-                        pass
+                        params = self.config.to_netmiko_params()
+                    except ValueError as exc:
+                        msg = str(exc)
+                        notify_event(
+                            "ERROR",
+                            "ssh_config",
+                            msg,
+                            webhook_url=self.config.webhook_url,
+                            correlation_id=correlation_id,
+                        )
+                        raise SwitchAutomationError(msg, stage="config", correlation_id=correlation_id) from exc
+
+                    try:
+                        conn = ConnectHandler(**params)
+                        conn.enable()
+                    except NetmikoAuthenticationException as exc:
+                        msg = (
+                            f"Falha de autenticação SSH em {self.target_label}. "
+                            "Verifique usuário, senha e enable secret no arquivo .env."
+                        )
+                        notify_event(
+                            "ERROR",
+                            "ssh_auth",
+                            msg,
+                            details={"error_type": type(exc).__name__},
+                            webhook_url=self.config.webhook_url,
+                            correlation_id=correlation_id,
+                        )
+                        raise SwitchAutomationError(msg, stage="transport", correlation_id=correlation_id) from exc
+                    except NetmikoTimeoutException as exc:
+                        msg = f"Timeout ao conectar em {self.target_label}: {exc}"
+                        notify_event(
+                            "ERROR",
+                            "ssh_timeout",
+                            msg,
+                            webhook_url=self.config.webhook_url,
+                            correlation_id=correlation_id,
+                        )
+                        raise SwitchAutomationError(msg, stage="transport", correlation_id=correlation_id) from exc
+                    except Exception as exc:
+                        msg = f"Erro de transporte SSH em {self.target_label}: {exc}"
+                        notify_event(
+                            "ERROR",
+                            "ssh_error",
+                            msg,
+                            webhook_url=self.config.webhook_url,
+                            correlation_id=correlation_id,
+                        )
+                        raise SwitchAutomationError(msg, stage="transport", correlation_id=correlation_id) from exc
+
+                    try:
+                        yield conn
+                    finally:
+                        if conn is not None:
+                            try:
+                                conn.disconnect()
+                            except Exception:
+                                pass
+                finally:
+                    fcntl.flock(flock_fp.fileno(), fcntl.LOCK_UN)
 
     def _read_state_from_conn(self, conn) -> dict:
         running_head = conn.send_command("show running-config | include ^hostname")
@@ -155,6 +169,9 @@ class CiscoSwitchClient:
         int_output = conn.send_command("show ip interface brief")
         try:
             vlans = parse_vlan_brief(vlan_output, strict=True)
+            complete, comp_reason = check_vlan_table_completeness(vlans, mgmt_vlan_id=self.config.mgmt_vlan_id)
+            if not complete:
+                raise ValueError(comp_reason)
             interfaces = parse_ip_int_brief(int_output, strict=True)
         except ValueError as exc:
             raise SwitchAutomationError(str(exc), stage="validation") from exc
@@ -200,7 +217,6 @@ class CiscoSwitchClient:
         manifest_path = BACKUPS_DIR / f"{stem}.manifest.json"
 
         raw_bytes = running.encode("utf-8")
-        _atomic_write_text(backup_path, running)
         digest = hashlib.sha256(raw_bytes).hexdigest()
         manifest = {
             "hostname": hostname,
@@ -217,8 +233,33 @@ class CiscoSwitchClient:
                 "este manifesto registra o snapshot das VLANs para rastreabilidade."
             ),
         }
-        _atomic_write_text(manifest_path, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+        try:
+            _atomic_write_text(backup_path, running)
+            _atomic_write_text(manifest_path, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+        except Exception as exc:
+            backup_path.unlink(missing_ok=True)
+            manifest_path.unlink(missing_ok=True)
+            raise SwitchAutomationError(
+                f"Falha ao gravar par backup/manifesto: {exc}",
+                stage="backup",
+            ) from exc
         return backup_path, manifest_path, hostname
+
+    def _read_startup_interface_section(self, conn, interface_name: str) -> str:
+        section = conn.send_command(f"show startup-config | section interface {interface_name}")
+        if not section or not section.strip() or has_cli_error(section):
+            return conn.send_command("show startup-config")
+        return section
+
+    def _confirm_vlan_absent_on_switch(self, conn, vlan_id: int) -> None:
+        """Executa segunda consulta independente (show vlan id) antes de confirmar ausencia."""
+        vlan_id_out = conn.send_command(f"show vlan id {vlan_id}")
+        absent_ok, reason = parse_vlan_id_not_found(vlan_id_out, vlan_id)
+        if not absent_ok:
+            raise SwitchAutomationError(
+                f"Resultado inconclusivo ao confirmar ausência da VLAN {vlan_id}: {reason}",
+                stage="validation",
+            )
 
     def _save_and_verify_persistence(
         self,
@@ -227,7 +268,7 @@ class CiscoSwitchClient:
         expected_vlan_id: int | None = None,
         expected_interface: str = "",
         expect_vlan_removed: bool = False,
-    ) -> tuple[str, bool, str]:
+    ) -> tuple[str, bool, str, str]:
         try:
             save_out = conn.save_config()
         except Exception as exc:
@@ -255,7 +296,6 @@ class CiscoSwitchClient:
                 stage="persistence",
             )
 
-        note = "Persistido em startup-config (nvram)."
         if expected_hostname is not None:
             startup_head = conn.send_command("show startup-config | include ^hostname")
             startup_err = has_cli_error(startup_head)
@@ -271,25 +311,39 @@ class CiscoSwitchClient:
                     f"esperado '{expected_hostname}'.",
                     stage="persistence",
                 )
+            return save_out, True, "confirmada", "Persistido e confirmado em startup-config (NVRAM)."
 
         if expected_vlan_id is not None:
             if expected_interface and not expect_vlan_removed:
-                iface_short = short_interface_name(expected_interface)
-                startup_iface = conn.send_command(f"show startup-config | section interface {expected_interface}")
-                if has_cli_error(startup_iface):
-                    startup_iface = conn.send_command("show startup-config")
-                if f"switchport access vlan {expected_vlan_id}" not in startup_iface:
+                startup_iface = self._read_startup_interface_section(conn, expected_interface)
+                ok_iface, reason_iface = check_interface_vlan_in_config(
+                    startup_iface,
+                    expected_interface,
+                    expected_vlan_id,
+                )
+                if not ok_iface:
                     raise SwitchAutomationError(
-                        f"Falha de persistência: associação da porta {iface_short} à VLAN {expected_vlan_id} "
-                        "não encontrada no startup-config.",
+                        f"Falha de persistência em startup-config: {reason_iface}",
                         stage="persistence",
                     )
-            note = (
-                "startup-config gravado; banco de VLANs mantido em vlan.dat pelo IOS "
-                "(verifique boot/reinício em homologação para prova física)."
+                return (
+                    save_out,
+                    False,
+                    "parcial_startup_confirmado_vlan_dat_nao_verificado",
+                    (
+                        f"{reason_iface} Porém o banco de VLANs (vlan.dat em modo VTP Server) "
+                        "não é inspecionável via show startup-config; persistência do banco não verificada."
+                    ),
+                )
+            return (
+                save_out,
+                False,
+                "nao_verificada",
+                "Configuração gravada em NVRAM; em modo VTP Server o banco de VLANs (vlan.dat) "
+                "é armazenado separadamente e sua persistência não é verificável apenas pelo startup-config.",
             )
 
-        return save_out, True, note
+        return save_out, True, "confirmada", "Persistido em startup-config (NVRAM)."
 
     def _probe_state_after_error(self) -> dict | None:
         try:
@@ -366,30 +420,69 @@ class CiscoSwitchClient:
                 startup_head = conn.send_command("show startup-config | include ^hostname")
                 startup_host = parse_hostname(startup_head)
 
-                if old_hostname == new_hostname and startup_host == new_hostname:
+                if old_hostname == new_hostname:
+                    if startup_host == new_hostname:
+                        notify_event(
+                            "INFO",
+                            "hostname_idempotente",
+                            f"Hostname '{new_hostname}' já está ativo e confirmado em startup-config; nenhuma escrita necessária.",
+                            details={"hostname": new_hostname, "persistence_status": "confirmada"},
+                            webhook_url=self.config.webhook_url,
+                            correlation_id=cid,
+                        )
+                        return {
+                            "correlation_id": cid,
+                            "operational_compliant": True,
+                            "changed": False,
+                            "old_hostname": old_hostname,
+                            "new_hostname": new_hostname,
+                            "backup_path": "",
+                            "cli_output": "",
+                            "validated": True,
+                            "saved_startup": False,
+                            "persisted": True,
+                            "persistence_status": "confirmada",
+                            "persistence_note": "Hostname ativo e startup-config já estão alinhados.",
+                            "stages": {
+                                "backup_created": False,
+                                "applied": False,
+                                "validated_running": True,
+                                "saved_startup": False,
+                                "persisted": True,
+                            },
+                        }
+
+                    note_div = (
+                        f"Estado operacional já possui hostname '{new_hostname}', mas startup-config diverge "
+                        f"(encontrado: '{startup_host or '(vazio)'}'). Nenhuma escrita redundante foi emitida."
+                    )
                     notify_event(
-                        "INFO",
-                        "hostname_idempotente",
-                        f"Hostname '{new_hostname}' já está ativo e persistido; nenhuma escrita necessária.",
-                        details={"hostname": new_hostname},
+                        "WARNING",
+                        "hostname_persistencia_divergente",
+                        note_div,
+                        details={"hostname": new_hostname, "startup_hostname": startup_host, "persistence_status": "divergente"},
                         webhook_url=self.config.webhook_url,
                         correlation_id=cid,
                     )
                     return {
                         "correlation_id": cid,
+                        "operational_compliant": True,
                         "changed": False,
                         "old_hostname": old_hostname,
                         "new_hostname": new_hostname,
                         "backup_path": "",
                         "cli_output": "",
                         "validated": True,
-                        "persisted": True,
+                        "saved_startup": False,
+                        "persisted": False,
+                        "persistence_status": "divergente",
+                        "persistence_note": note_div,
                         "stages": {
                             "backup_created": False,
                             "applied": False,
                             "validated_running": True,
-                            "saved_startup": True,
-                            "persisted": True,
+                            "saved_startup": False,
+                            "persisted": False,
                         },
                     }
 
@@ -422,7 +515,7 @@ class CiscoSwitchClient:
                     )
                 stages["validated_running"] = True
 
-                _, persisted, persistence_note = self._save_and_verify_persistence(
+                _, persisted, persistence_status, persistence_note = self._save_and_verify_persistence(
                     conn,
                     expected_hostname=new_hostname,
                 )
@@ -478,6 +571,7 @@ class CiscoSwitchClient:
         )
         return {
             "correlation_id": cid,
+            "operational_compliant": True,
             "changed": True,
             "old_hostname": old_hostname,
             "new_hostname": new_hostname,
@@ -485,7 +579,9 @@ class CiscoSwitchClient:
             "manifest_path": str(manifest_path),
             "cli_output": cli_output,
             "validated": True,
-            "persisted": True,
+            "saved_startup": True,
+            "persisted": persisted,
+            "persistence_status": persistence_status,
             "persistence_note": persistence_note,
             "stages": stages,
         }
@@ -552,28 +648,73 @@ class CiscoSwitchClient:
                 need_iface_cmd = bool(iface_short and iface_short not in existing_ports)
 
                 if not need_vlan_cmd and not need_iface_cmd:
-                    notify_event(
-                        "INFO",
-                        "vlan_idempotente",
-                        f"VLAN {vlan_id} ({vlan_name}) já está configurada conforme o desejado; nenhuma escrita executada.",
-                        details={"vlan_id": vlan_id, "name": vlan_name, "interface": iface_short},
-                        webhook_url=self.config.webhook_url,
-                        correlation_id=cid,
-                    )
+                    if canonical_iface:
+                        startup_iface = self._read_startup_interface_section(conn, canonical_iface)
+                        ok_iface, reason_iface = check_interface_vlan_in_config(
+                            startup_iface,
+                            canonical_iface,
+                            vlan_id,
+                        )
+                        if not ok_iface:
+                            p_status = "divergente"
+                            p_note = (
+                                f"Estado operacional da VLAN {vlan_id} está conforme, porém startup-config diverge: "
+                                f"{reason_iface} Nenhuma gravação redundante foi emitida."
+                            )
+                            notify_event(
+                                "WARNING",
+                                "vlan_persistencia_divergente",
+                                p_note,
+                                details={"vlan_id": vlan_id, "interface": iface_short, "persistence_status": p_status},
+                                webhook_url=self.config.webhook_url,
+                                correlation_id=cid,
+                            )
+                        else:
+                            p_status = "parcial_startup_confirmado_vlan_dat_nao_verificado"
+                            p_note = (
+                                f"Estado operacional conforme e {reason_iface} "
+                                "Persistência do banco de VLANs (vlan.dat em modo VTP Server) não é verificável apenas pelo startup-config."
+                            )
+                            notify_event(
+                                "INFO",
+                                "vlan_idempotente",
+                                p_note,
+                                details={"vlan_id": vlan_id, "name": vlan_name, "interface": iface_short, "persistence_status": p_status},
+                                webhook_url=self.config.webhook_url,
+                                correlation_id=cid,
+                            )
+                    else:
+                        p_status = "nao_verificada"
+                        p_note = (
+                            f"VLAN {vlan_id} ({vlan_name}) já está ativa no estado operacional; "
+                            "persistência do banco de VLANs (vlan.dat em modo VTP Server) não verificada via startup-config."
+                        )
+                        notify_event(
+                            "INFO",
+                            "vlan_idempotente",
+                            p_note,
+                            details={"vlan_id": vlan_id, "name": vlan_name, "persistence_status": p_status},
+                            webhook_url=self.config.webhook_url,
+                            correlation_id=cid,
+                        )
                     return {
                         "correlation_id": cid,
+                        "operational_compliant": True,
                         "changed": False,
                         "vlan": existing,
                         "backup_path": "",
                         "cli_output": "",
                         "validated": True,
-                        "persisted": True,
+                        "saved_startup": False,
+                        "persisted": False,
+                        "persistence_status": p_status,
+                        "persistence_note": p_note,
                         "stages": {
                             "backup_created": False,
                             "applied": False,
                             "validated_running": True,
-                            "saved_startup": True,
-                            "persisted": True,
+                            "saved_startup": False,
+                            "persisted": False,
                         },
                     }
 
@@ -608,6 +749,14 @@ class CiscoSwitchClient:
 
                 vlan_brief = conn.send_command("show vlan brief")
                 vlans = parse_vlan_brief(vlan_brief, strict=True)
+                complete, comp_reason = check_vlan_table_completeness(vlans, mgmt_vlan_id=self.config.mgmt_vlan_id)
+                if not complete:
+                    raise SwitchAutomationError(
+                        f"Leitura pós-configuração incompleta antes de salvar: {comp_reason}",
+                        stage="validation",
+                        correlation_id=cid,
+                        stages=stages,
+                    )
                 target = next((v for v in vlans if v["id"] == vlan_id), None)
                 if not target or target["name"] != vlan_name or target["status"] != "active":
                     raise SwitchAutomationError(
@@ -631,10 +780,10 @@ class CiscoSwitchClient:
                     )
                 stages["validated_running"] = True
 
-                _, persisted, persistence_note = self._save_and_verify_persistence(
+                _, persisted, persistence_status, persistence_note = self._save_and_verify_persistence(
                     conn,
                     expected_vlan_id=vlan_id,
-                    expected_interface=canonical_iface if need_iface_cmd else "",
+                    expected_interface=canonical_iface if canonical_iface else "",
                 )
                 stages["saved_startup"] = True
                 stages["persisted"] = persisted
@@ -688,13 +837,16 @@ class CiscoSwitchClient:
         )
         return {
             "correlation_id": cid,
+            "operational_compliant": True,
             "changed": True,
             "vlan": target,
             "backup_path": str(backup_path),
             "manifest_path": str(manifest_path),
             "cli_output": cli_output,
             "validated": True,
-            "persisted": True,
+            "saved_startup": True,
+            "persisted": persisted,
+            "persistence_status": persistence_status,
             "persistence_note": persistence_note,
             "stages": stages,
         }
@@ -730,28 +882,55 @@ class CiscoSwitchClient:
                 state = self._read_state_from_conn(conn)
                 hostname = state["hostname"]
                 if not any(v["id"] == vlan_id for v in state["vlans"]):
-                    notify_event(
-                        "INFO",
-                        "vlan_remocao_idempotente",
-                        f"VLAN {vlan_id} já não existe no switch {hostname}; nenhuma alteração necessária.",
-                        details={"vlan_id": vlan_id},
-                        webhook_url=self.config.webhook_url,
-                        correlation_id=cid,
-                    )
+                    self._confirm_vlan_absent_on_switch(conn, vlan_id)
+                    startup_full = conn.send_command("show startup-config")
+                    refs = find_interfaces_with_access_vlan(startup_full, vlan_id) if startup_full and not has_cli_error(startup_full) else []
+                    if refs:
+                        p_status = "divergente"
+                        p_note = (
+                            f"VLAN {vlan_id} ausente no estado ativo, mas startup-config ainda referencia "
+                            f"a VLAN nas interfaces {', '.join(refs)}. Nenhuma gravação redundante foi emitida."
+                        )
+                        notify_event(
+                            "WARNING",
+                            "vlan_remocao_persistencia_divergente",
+                            p_note,
+                            details={"vlan_id": vlan_id, "interfaces": refs, "persistence_status": p_status},
+                            webhook_url=self.config.webhook_url,
+                            correlation_id=cid,
+                        )
+                    else:
+                        p_status = "nao_verificada"
+                        p_note = (
+                            f"VLAN {vlan_id} já ausente no estado ativo (confirmado por leitura independente); "
+                            "persistência do banco vlan.dat não é verificável apenas pelo startup-config."
+                        )
+                        notify_event(
+                            "INFO",
+                            "vlan_remocao_idempotente",
+                            p_note,
+                            details={"vlan_id": vlan_id, "persistence_status": p_status},
+                            webhook_url=self.config.webhook_url,
+                            correlation_id=cid,
+                        )
                     return {
                         "correlation_id": cid,
+                        "operational_compliant": True,
                         "changed": False,
                         "removed_vlan_id": vlan_id,
                         "backup_path": "",
                         "cli_output": "",
                         "validated": True,
-                        "persisted": True,
+                        "saved_startup": False,
+                        "persisted": False,
+                        "persistence_status": p_status,
+                        "persistence_note": p_note,
                         "stages": {
                             "backup_created": False,
                             "applied": False,
                             "validated_running": True,
-                            "saved_startup": True,
-                            "persisted": True,
+                            "saved_startup": False,
+                            "persisted": False,
                         },
                     }
 
@@ -771,6 +950,14 @@ class CiscoSwitchClient:
 
                 vlan_brief = conn.send_command("show vlan brief")
                 vlans = parse_vlan_brief(vlan_brief, strict=True)
+                complete, comp_reason = check_vlan_table_completeness(vlans, mgmt_vlan_id=self.config.mgmt_vlan_id)
+                if not complete:
+                    raise SwitchAutomationError(
+                        f"Resultado inconclusivo após remoção da VLAN {vlan_id}: {comp_reason}",
+                        stage="validation",
+                        correlation_id=cid,
+                        stages=stages,
+                    )
                 if any(v["id"] == vlan_id for v in vlans):
                     raise SwitchAutomationError(
                         f"Validação falhou antes de salvar: a VLAN {vlan_id} ainda consta em 'show vlan brief'.",
@@ -778,9 +965,10 @@ class CiscoSwitchClient:
                         correlation_id=cid,
                         stages=stages,
                     )
+                self._confirm_vlan_absent_on_switch(conn, vlan_id)
                 stages["validated_running"] = True
 
-                _, persisted, persistence_note = self._save_and_verify_persistence(
+                _, persisted, persistence_status, persistence_note = self._save_and_verify_persistence(
                     conn,
                     expected_vlan_id=vlan_id,
                     expect_vlan_removed=True,
@@ -832,13 +1020,16 @@ class CiscoSwitchClient:
         )
         return {
             "correlation_id": cid,
+            "operational_compliant": True,
             "changed": True,
             "removed_vlan_id": vlan_id,
             "backup_path": str(backup_path),
             "manifest_path": str(manifest_path),
             "cli_output": cli_output,
             "validated": True,
-            "persisted": True,
+            "saved_startup": True,
+            "persisted": persisted,
+            "persistence_status": persistence_status,
             "persistence_note": persistence_note,
             "stages": stages,
         }

@@ -1,4 +1,6 @@
+import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -27,6 +29,24 @@ def validate_hostname(hostname: str) -> tuple[bool, str]:
             "Use apenas letras, números, hífen ou underline (começando com letra e sem terminar com símbolo).",
         )
     return True, "Hostname válido."
+
+
+def parse_strict_vlan_id(raw_id: object) -> int:
+    """Converte ID de VLAN de forma estrita, rejeitando booleanos, nulos, strings invalidas e fracoes."""
+    if raw_id is None or isinstance(raw_id, bool):
+        raise ValueError("ID de VLAN não pode ser nulo nem booleano.")
+    if isinstance(raw_id, float):
+        if math.isnan(raw_id) or not raw_id.is_integer():
+            raise ValueError(f"ID de VLAN fracionário '{raw_id}' não é permitido.")
+        return int(raw_id)
+    if isinstance(raw_id, int):
+        return raw_id
+    if isinstance(raw_id, str):
+        stripped = raw_id.strip()
+        if not re.fullmatch(r"-?\d+", stripped):
+            raise ValueError(f"ID de VLAN '{raw_id}' deve ser um número inteiro válido.")
+        return int(stripped)
+    raise ValueError(f"Tipo inválido para ID de VLAN: {type(raw_id).__name__}")
 
 
 def validate_vlan_id(
@@ -90,40 +110,161 @@ def parse_vlan_brief(output: str, strict: bool = True) -> list[dict]:
     vlans: list[dict] = []
     current: dict | None = None
     saw_header = False
+    saw_separator = False
 
     for raw_line in output.splitlines():
         line = raw_line.rstrip()
         if not line:
             continue
-        if line.startswith("VLAN ") or line.startswith("----"):
+        if re.match(r"^VLAN\s+Name\s+Status", line):
             saw_header = True
             continue
+        if re.match(r"^-{4,}\s+-{4,}", line):
+            saw_separator = True
+            continue
 
-        match = re.match(r"^(\d+)\s+(\S+)\s+(\S+)\s*(.*)$", line)
+        match = re.match(r"^(\d+)\s+(\S+)\s+(active|act/unsup|suspended|act/lshut|unsup)(?:\s+(.*))?$", line)
         if match:
+            vid = int(match.group(1))
+            if vid < 1 or vid > 4094:
+                raise ValueError(f"ID de VLAN inválido em 'show vlan brief': {vid}")
             if current:
                 vlans.append(current)
             current = {
-                "id": int(match.group(1)),
+                "id": vid,
                 "name": match.group(2),
                 "status": match.group(3),
-                "ports": match.group(4).strip(),
+                "ports": (match.group(4) or "").strip(),
             }
         elif current and line.startswith(" "):
             extra_ports = line.strip()
             if extra_ports:
+                if not re.fullmatch(r"(?:[A-Za-z]{2}\d+(?:/\d+)*(?:,\s*)?)+", extra_ports):
+                    raise ValueError(f"Linha de continuação suspeita ou truncada em 'show vlan brief': {extra_ports}")
                 if current["ports"]:
                     current["ports"] = f"{current['ports']}, {extra_ports}"
                 else:
                     current["ports"] = extra_ports
+        elif strict:
+            raise ValueError(f"Linha inesperada ou incompleta em 'show vlan brief': {line.strip()}")
 
     if current:
         vlans.append(current)
 
-    if strict and (not saw_header or not vlans):
+    if strict and (not saw_header or not saw_separator or not vlans):
         raise ValueError("Saída de 'show vlan brief' incompleta ou sem estrutura válida.")
 
     return vlans
+
+
+def check_vlan_table_completeness(vlans: list[dict], mgmt_vlan_id: int = 99) -> tuple[bool, str]:
+    """Verifica marcadores minimos de integridade da tabela VLAN sem depender de contagem fixa."""
+    ids = {v["id"] for v in vlans}
+    if 1 not in ids:
+        return False, "Tabela de VLANs incompleta: VLAN 1 (default) ausente."
+    if mgmt_vlan_id not in ids:
+        return False, f"Tabela de VLANs possivelmente truncada: VLAN de gerência {mgmt_vlan_id} ausente."
+    return True, "Tabela de VLANs consistente."
+
+
+def parse_vlan_id_not_found(output: str, vlan_id: int) -> tuple[bool, str]:
+    """Confirma explicitamente se 'show vlan id <id>' comprova ausencia da VLAN."""
+    if not output or not output.strip():
+        return False, f"Leitura vazia ao confirmar 'show vlan id {vlan_id}' (resultado inconclusivo)."
+    lower = output.lower()
+    if f"vlan id {vlan_id} not found" in lower or f"vlan {vlan_id} not found" in lower:
+        return True, "Ausência confirmada explicitamente pelo switch."
+    cli_err = has_cli_error(output)
+    if cli_err:
+        return False, f"Erro CLI ao confirmar 'show vlan id {vlan_id}': {cli_err}"
+    return False, f"Resposta inconclusiva ao consultar 'show vlan id {vlan_id}'."
+
+
+def check_interface_vlan_in_config(config_text: str, interface_name: str, vlan_id: int) -> tuple[bool, str]:
+    """Verifica no bloco exato da interface se o switchport access vlan possui o ID inteiro exato."""
+    if not config_text or not config_text.strip():
+        return False, "Configuração persistida vazia ao validar interface."
+
+    target_short = short_interface_name(interface_name).lower()
+    current_block: str | None = None
+    found_block = False
+    found_vlan: int | None = None
+
+    for raw_line in config_text.splitlines():
+        line = raw_line.strip()
+        iface_match = re.match(r"^interface\s+(\S+)", line, flags=re.IGNORECASE)
+        if iface_match:
+            block_name = short_interface_name(iface_match.group(1)).lower()
+            current_block = block_name
+            if current_block == target_short:
+                found_block = True
+            continue
+
+        if line in {"!", "end"}:
+            current_block = None
+            continue
+
+        if current_block == target_short:
+            vlan_match = re.fullmatch(r"switchport\s+access\s+vlan\s+(\d+)", line, flags=re.IGNORECASE)
+            if vlan_match:
+                found_vlan = int(vlan_match.group(1))
+
+    if not found_block:
+        return False, f"Bloco 'interface {interface_name}' não encontrado no startup-config."
+    if found_vlan is None:
+        return False, f"Diretiva 'switchport access vlan' ausente no bloco da interface {interface_name} no startup-config."
+    if found_vlan != vlan_id:
+        return (
+            False,
+            f"Startup-config da interface {interface_name} aponta para VLAN {found_vlan}, diferente da esperada ({vlan_id}).",
+        )
+    return True, f"Interface {interface_name} confirmada na VLAN {vlan_id} no startup-config."
+
+
+def find_interfaces_with_access_vlan(config_text: str, vlan_id: int) -> list[str]:
+    """Lista interfaces cujo bloco no config referencia exatamente switchport access vlan <vlan_id>."""
+    matches: list[str] = []
+    current_iface: str | None = None
+    for raw_line in config_text.splitlines():
+        line = raw_line.strip()
+        iface_match = re.match(r"^interface\s+(\S+)", line, flags=re.IGNORECASE)
+        if iface_match:
+            current_iface = iface_match.group(1)
+            continue
+        if line in {"!", "end"}:
+            current_iface = None
+            continue
+        if current_iface:
+            vlan_match = re.fullmatch(r"switchport\s+access\s+vlan\s+(\d+)", line, flags=re.IGNORECASE)
+            if vlan_match and int(vlan_match.group(1)) == vlan_id:
+                matches.append(current_iface)
+    return matches
+
+
+def verify_backup_manifest_pair(cfg_path: Path, manifest_path: Path) -> tuple[bool, str]:
+    """Confere se tamanho e SHA-256 no manifesto batem exatamente com os bytes do .cfg."""
+    if not cfg_path.is_file():
+        return False, f"Arquivo de backup ausente: {cfg_path.name}"
+    if not manifest_path.is_file():
+        return False, f"Arquivo de manifesto ausente: {manifest_path.name}"
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return False, f"Manifesto JSON inválido ({manifest_path.name}): {exc}"
+
+    if manifest.get("backup_file") != cfg_path.name:
+        return False, f"Manifesto aponta para '{manifest.get('backup_file')}', esperado '{cfg_path.name}'."
+
+    raw_bytes = cfg_path.read_bytes()
+    actual_size = len(raw_bytes)
+    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+
+    if manifest.get("size_bytes") != actual_size:
+        return False, f"Tamanho divergente no manifesto ({manifest.get('size_bytes')} vs {actual_size} bytes)."
+    if manifest.get("sha256") != actual_sha:
+        return False, f"SHA-256 divergente no manifesto ({manifest.get('sha256')} vs {actual_sha})."
+    return True, "Par backup/manifesto íntegro."
 
 
 def parse_ip_int_brief(output: str, strict: bool = True) -> list[str]:
@@ -202,9 +343,9 @@ def validate_desired_config_data(data: object, mgmt_vlan_id: int = 99) -> dict:
         if not isinstance(item, dict):
             raise ValueError(f"Item {idx} de 'vlans' deve ser um objeto.")
         try:
-            vid = int(item.get("id"))
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"ID de VLAN inválido no item {idx} do padrão desejado.") from exc
+            vid = parse_strict_vlan_id(item.get("id"))
+        except ValueError as exc:
+            raise ValueError(f"ID de VLAN inválido no item {idx} do padrão desejado: {exc}") from exc
 
         ok_id, msg_id = validate_vlan_id(vid, mgmt_vlan_id=mgmt_vlan_id)
         if not ok_id:
