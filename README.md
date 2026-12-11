@@ -109,7 +109,26 @@ pytest -v
 Durante a validação integrada contra o switch Cisco no GNS3:
 
 - Backup pré-alteração salvo automaticamente antes da troca de hostname e criação de VLANs.
-- Alteração de hostname para `SW-LAB-01` confirmada em `show running-config`.
-- Criação das VLANs `10` (`DADOS_TI`, porta `Et0/1`) e `20` (`VOZ`, porta `Et0/2`) validada via `show vlan brief`, seguida de teste de remoção da VLAN `20`.
+- Alteração de hostname para `SW-LAB-01` e posteriormente para `SWITCH_AUTOMACAO` confirmada em `show running-config`.
+- Criação das VLANs `10` (`DADOS_TI`, `Et0/1`), `20` (`VLAN_VOZ`, `Et0/2`) e `50` (`VLAN_SEGURANCA`, `Et0/3`) validada via `show vlan brief`.
+- Detecção de divergência na aba **Validar Conformidade** comparando o estado real com `desired_config.json`.
 - Bloqueio validado ao tentar remover a VLAN `99` (`GERENCIA`), registrando alerta `WARNING` no log de auditoria.
-- Suíte de 10 testes unitários (`pytest -v`) executada com 100% de aprovação.
+- Suíte com 14 testes unitários (`pytest -v`) executada com 100% de aprovação.
+
+As capturas de tela da topologia no GNS3, terminal do switch e telas da aplicação estão disponíveis na pasta `docs/` (arquivos `01` a `17`).
+
+---
+
+## Controle de Versões e CI
+
+O repositório utiliza commits semânticos (`feat:`, `fix:`, `docs:`, `ci:`), registro de entregas no [CHANGELOG.md](CHANGELOG.md), tags de release (ex.: `v1.0.0`) e validação automática via GitHub Actions (`.github/workflows/ci.yml`) a cada `push` ou `pull request` na branch `main`.
+
+Fluxo padrão para atualizar o projeto após qualquer alteração local:
+
+```bash
+pytest -v
+git status
+git add .
+git commit -m "feat: descricao da alteracao realizada"
+git push
+```
