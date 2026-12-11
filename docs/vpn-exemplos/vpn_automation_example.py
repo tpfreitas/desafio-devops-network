@@ -181,8 +181,8 @@ def configure_paloalto_and_commit(
         )
         job_resp.raise_for_status()
         job_root = _parse_panos_xml(job_resp.text)
-        status = (job_root.findtext(".//status") or "").strip()
-        result = (job_root.findtext(".//result") or "").strip()
+        status = (job_root.findtext(".//job/status") or job_root.findtext(".//status") or "").strip()
+        result = (job_root.findtext(".//job/result") or "").strip()
         if status == "FIN":
             if result != "OK":
                 raise RuntimeError(f"Job de commit {job_id} falhou no PAN-OS com resultado '{result}'.")

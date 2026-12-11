@@ -1,5 +1,6 @@
 import difflib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -20,7 +21,9 @@ from src.validators import (
     validate_desired_config_data,
 )
 
-DESIRED_CONFIG_PATH = BASE_DIR / "desired_config.json"
+DESIRED_CONFIG_PATH = Path(
+    os.getenv("DESIRED_CONFIG_PATH", str(BASE_DIR / "desired_config.json"))
+)
 
 st.set_page_config(page_title="Automação Switch Cisco", layout="wide")
 

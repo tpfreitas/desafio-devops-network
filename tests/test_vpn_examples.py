@@ -17,15 +17,61 @@ def test_vpn_spec_169_255_1_0_30_valido():
     assert mod.VPN_SPEC["tunnel_cidr"] == "169.255.1.0/30"
 
 
-def test_vpn_spec_rejeita_sobreposicao():
+def test_vpn_spec_rejeita_rede_broadcast_e_sobreposicao():
     mod = _load_module("docs/vpn-exemplos/vpn_automation_example.py", "vpn_auto")
-    bad = dict(mod.VPN_SPEC, paloalto_lan="10.10.1.0/24")
+
+    bad_net = dict(mod.VPN_SPEC, fortigate_tunnel_ip="169.255.1.0")
+    with pytest.raises(ValueError, match="host validos"):
+        mod.validate_vpn_spec(bad_net)
+
+    bad_bcast = dict(mod.VPN_SPEC, paloalto_tunnel_ip="169.255.1.3")
+    with pytest.raises(ValueError, match="host validos"):
+        mod.validate_vpn_spec(bad_bcast)
+
+    bad_overlap = dict(mod.VPN_SPEC, paloalto_lan="10.10.1.0/24")
     with pytest.raises(ValueError, match="sobrepor"):
-        mod.validate_vpn_spec(bad)
+        mod.validate_vpn_spec(bad_overlap)
 
 
-def test_check_tcp_connectivity_porta_fechada():
+def test_paloalto_commit_assincrono_polling(monkeypatch):
+    mod = _load_module("docs/vpn-exemplos/vpn_automation_example.py", "vpn_auto")
+    calls = []
+
+    class FakeResp:
+        def __init__(self, text):
+            self.text = text
+
+        def raise_for_status(self):
+            return None
+
+    def fake_post(url, data=None, timeout=10):
+        calls.append(("POST", data.get("type")))
+        if data.get("type") == "config":
+            return FakeResp("<response status='success'/>")
+        return FakeResp("<response status='success'><result><job>42</job></result></response>")
+
+    poll_count = {"n": 0}
+
+    def fake_get(url, params=None, timeout=10):
+        poll_count["n"] += 1
+        calls.append(("GET", poll_count["n"]))
+        if poll_count["n"] == 1:
+            return FakeResp("<response status='success'><result><job><status>ACT</status></job></result></response>")
+        return FakeResp("<response status='success'><result><job><status>FIN</status><result>OK</result></job></result></response>")
+
+    monkeypatch.setattr(mod.requests, "post", fake_post)
+    monkeypatch.setattr(mod.requests, "get", fake_get)
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+
+    result = mod.configure_paloalto_and_commit("198.51.100.10", "key", mod.VPN_SPEC)
+    assert result == "OK"
+    assert poll_count["n"] == 2
+
+
+def test_check_tcp_connectivity_porta_fechada_e_loss_parser():
     mod = _load_module("docs/vpn-exemplos/test_vpn_connectivity.py", "vpn_conn")
-    ok, msg = mod.check_tcp_connectivity("127.0.0.1", 65432, timeout=0.3)
+    ok, msg = mod.check_tcp_connectivity("127.0.0.1", 65432, source="127.0.0.1", timeout=0.3)
     assert ok is False
     assert "Falha TCP" in msg
+    assert mod.parse_ping_packet_loss("4 packets transmitted, 4 received, 0.0% packet loss") == 0.0
+    assert mod.parse_ping_packet_loss("4 packets transmitted, 2 received, 50% packet loss") == 50.0

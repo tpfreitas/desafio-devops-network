@@ -1,9 +1,14 @@
+import pytest
+
 from src.validators import (
     check_compliance,
+    load_desired_config_file,
     parse_hostname,
     parse_ip_int_brief,
     parse_vlan_brief,
+    sanitize_config_text,
     short_interface_name,
+    validate_desired_config_data,
     validate_hostname,
     validate_vlan_id,
     validate_vlan_name,
@@ -36,7 +41,9 @@ def test_validate_vlan_id():
 
 
 def test_validate_vlan_name():
-    assert validate_vlan_name("DADOS_TI")[0] is True
+    assert validate_vlan_name("VLAN_DADOS")[0] is True
+    assert validate_vlan_name("VLAN_VOZ")[0] is True
+    assert validate_vlan_name("VLAN_SEGURANÇA")[0] is True
     assert validate_vlan_name("VOZ-CORP")[0] is True
     assert validate_vlan_name("")[0] is False
     assert validate_vlan_name("NOME COM ESPACO")[0] is False
@@ -55,15 +62,26 @@ VLAN Name                             Status    Ports
 ---- -------------------------------- --------- -------------------------------
 1    default                          active    Et0/1, Et0/2, Et0/3, Et1/0
                                                 Et1/1, Et1/2
-10   DADOS                            active    Et0/2
+10   VLAN_DADOS                       active    Et0/1
+50   VLAN_SEGURANÇA                   active    Et0/3
 99   GERENCIA                         active    Et0/0
 1002 fddi-default                     act/unsup
 """
     vlans = parse_vlan_brief(sample)
-    assert len(vlans) == 4
+    assert len(vlans) == 5
     assert vlans[0]["id"] == 1
     assert "Et1/1, Et1/2" in vlans[0]["ports"]
-    assert vlans[1] == {"id": 10, "name": "DADOS", "status": "active", "ports": "Et0/2"}
+    assert vlans[1] == {"id": 10, "name": "VLAN_DADOS", "status": "active", "ports": "Et0/1"}
+    assert vlans[2]["name"] == "VLAN_SEGURANÇA"
+
+
+def test_parse_vlan_brief_rejeita_vazio_ou_invalido():
+    with pytest.raises(ValueError, match="vazia"):
+        parse_vlan_brief("")
+    with pytest.raises(ValueError, match="estrutura válida"):
+        parse_vlan_brief("texto qualquer sem tabela")
+    with pytest.raises(ValueError, match="erro"):
+        parse_vlan_brief("% Invalid input detected at '^' marker.")
 
 
 def test_parse_ip_int_brief():
@@ -72,7 +90,6 @@ Interface              IP-Address      OK? Method Status                Protocol
 Ethernet0/0            unassigned      YES unset  up                    up
 Vlan99                 10.77.77.2      YES NVRAM  up                    up
 """
-    # Formato abreviado usado no IOU
     sample_short = """
 Interface              IP-Address      OK? Method Status                Protocol
 Et0/0                  unassigned      YES unset  up                    up
@@ -81,6 +98,8 @@ Vlan99                 10.77.77.2      YES NVRAM  up                    up
 """
     assert parse_ip_int_brief(sample) == ["Ethernet0/0"]
     assert parse_ip_int_brief(sample_short) == ["Et0/0", "Et0/1"]
+    with pytest.raises(ValueError):
+        parse_ip_int_brief("")
 
 
 def test_short_interface_name():
@@ -94,35 +113,86 @@ def test_check_compliance_conforme():
         "hostname": "SWITCH_AUTOMACAO",
         "vlans": [
             {"id": 1, "name": "default", "status": "active", "ports": ""},
-            {"id": 10, "name": "DADOS_TI", "status": "active", "ports": "Et0/1"},
+            {"id": 10, "name": "VLAN_DADOS", "status": "active", "ports": "Et0/1"},
+            {"id": 20, "name": "VLAN_VOZ", "status": "active", "ports": "Et0/2"},
+            {"id": 50, "name": "VLAN_SEGURANÇA", "status": "active", "ports": "Et0/3"},
             {"id": 99, "name": "GERENCIA", "status": "active", "ports": "Et0/0"},
         ],
     }
     expected_vlans = [
-        {"id": 10, "name": "DADOS_TI", "ports": ["Et0/1"]},
+        {"id": 10, "name": "VLAN_DADOS", "ports": ["Et0/1"]},
+        {"id": 20, "name": "VLAN_VOZ", "ports": ["Et0/2"]},
+        {"id": 50, "name": "VLAN_SEGURANÇA", "ports": ["Et0/3"]},
         {"id": 99, "name": "GERENCIA", "ports": ["Et0/0"]},
     ]
     assert check_compliance(state, "SWITCH_AUTOMACAO", expected_vlans) == []
 
 
-def test_check_compliance_detecta_divergencias():
+def test_check_compliance_detecta_divergencias_e_rejeita_estado_vazio():
+    with pytest.raises(ValueError, match="incompleto"):
+        check_compliance({"hostname": "", "vlans": []}, "SWITCH_AUTOMACAO", [{"id": 10, "name": "VLAN_DADOS"}])
+
     state = {
         "hostname": "SW-LAB-01",
         "vlans": [
             {"id": 1, "name": "default", "status": "active", "ports": ""},
-            {"id": 10, "name": "NOME_ERRADO", "status": "active", "ports": ""},
+            {"id": 10, "name": "DADOS_TI", "status": "active", "ports": ""},
             {"id": 77, "name": "NAO_PADRAO", "status": "active", "ports": ""},
             {"id": 99, "name": "GERENCIA", "status": "active", "ports": "Et0/0"},
         ],
     }
     expected_vlans = [
-        {"id": 10, "name": "DADOS_TI", "ports": ["Et0/1"]},
-        {"id": 20, "name": "VLAN_VOZ", "ports": ["Et0/2"]},
+        {"id": 10, "name": "VLAN_DADOS", "ports": ["Et0/1"]},
+        {"id": 50, "name": "VLAN_SEGURANÇA", "ports": ["Et0/3"]},
     ]
     divs = check_compliance(state, "SWITCH_AUTOMACAO", expected_vlans)
     itens = [d["item"] for d in divs]
     assert "hostname" in itens
     assert "VLAN 10 (Nome)" in itens
     assert "VLAN 10 (Portas)" in itens
-    assert "VLAN 20" in itens
+    assert "VLAN 50" in itens
     assert "VLAN 77" in itens
+
+
+def test_desired_config_validacao_estrita(tmp_path):
+    missing = tmp_path / "nao_existe.json"
+    with pytest.raises(ValueError, match="não encontrado"):
+        load_desired_config_file(missing)
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{invalido", encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON inválido"):
+        load_desired_config_file(bad_json)
+
+    with pytest.raises(ValueError, match="duplicada"):
+        validate_desired_config_data(
+            {
+                "hostname": "SWITCH_AUTOMACAO",
+                "vlans": [
+                    {"id": 10, "name": "VLAN_DADOS"},
+                    {"id": 10, "name": "OUTRA"},
+                ],
+            }
+        )
+
+    with pytest.raises(ValueError, match="Et0/0"):
+        validate_desired_config_data(
+            {
+                "hostname": "SWITCH_AUTOMACAO",
+                "vlans": [{"id": 10, "name": "VLAN_DADOS", "ports": "Et0/0"}],
+            }
+        )
+
+
+def test_sanitize_config_text():
+    raw = (
+        "hostname SWITCH_AUTOMACAO\n"
+        "enable secret 9 $9$abc123\n"
+        "username admin privilege 15 secret 9 $9$xyz789\n"
+        "interface Et0/1\n"
+    )
+    clean = sanitize_config_text(raw)
+    assert "$9$abc123" not in clean
+    assert "$9$xyz789" not in clean
+    assert "enable secret <REDACTED>" in clean
+    assert "username admin privilege 15 secret <REDACTED>" in clean
