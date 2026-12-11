@@ -221,8 +221,8 @@ def configure_paloalto_and_commit(
         if status == "FIN":
             if result != "OK":
                 raise RuntimeError(f"Job de commit {job_id} falhou no PAN-OS com resultado '{result}'.")
-            print(f"[INFO] PAN-OS: commit job {job_id} concluido com sucesso (result=OK).")
-            return "COMMIT_OK"
+            print(f"[INFO] PAN-OS: commit job {job_id} concluido com sucesso (result={result}).")
+            return result
         time.sleep(2)
 
     raise TimeoutError(f"Timeout aguardando conclusao do commit job {job_id} no PAN-OS.")

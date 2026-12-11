@@ -97,8 +97,14 @@ TFTP_PORT=69
 
 ### 3. Iniciar a interface Web
 
+> [!IMPORTANT]
+> Certifique-se de ativar o ambiente virtual dentro do diretório raiz do repositório e encerrar processos Streamlit antigos na porta `8501` caso tenha acabado de atualizar os arquivos em `src/`. Um processo iniciado antes da atualização mantém módulos Python antigos em cache na memória e pode gerar `ImportError` (ex.: `cannot import name 'load_desired_config_file' from 'src.validators'`).
+
+Para uso seguro apenas na máquina local (*loopback*):
+
 ```bash
-streamlit run src/app.py
+source .venv/bin/activate
+streamlit run src/app.py --server.address 127.0.0.1 --server.port 8501
 ```
 
 O painel abrirá em `http://localhost:8501`. Clique em **Conectar e Atualizar Dados** na barra lateral para consultar o switch.
@@ -113,25 +119,32 @@ pytest -v
 
 ## Decisões de Engenharia e Limitações Conhecidas
 
-- **Separação entre `running-config`/`startup-config` e `vlan.dat`:** em imagens Cisco IOS/IOL com VTP em modo `Server`, o banco de VLANs reside em `vlan.dat` (no diretório do nó IOL) e não aparece completo dentro do `startup-config`. Por isso, além da checagem de `startup-config`, cada backup grava um arquivo `.manifest.json` complementar com hash SHA-256 e snapshot completo das VLANs (`show vlan brief`).
-- **Capacidade de NVRAM no GNS3 (`IOU1`):** o padrão de `128 KB` de NVRAM do nó IOL mostrou-se insuficiente para o GNS3 reinjetar a `startup-config` junto com a chave privada RSA-3072 ao reiniciar (`NVRAM size too small`); a NVRAM do nó foi ajustada para `512 KB`, permitindo reinício limpo com preservação completa da configuração e do SSH.
-- **Limitação empírica do caractere `Ç` na imagem Cisco IOS-XE 26.02.1:** testes reais comprovaram que Python/Netmiko enviam UTF-8 corretamente, mas o parser CLI da imagem rejeita `Ç` em UTF-8 emitindo `\x07` (`BEL`) e gravando `VLAN_SEGURANCA` (e em Latin-1 aplica máscara de 7 bits convertendo `0xC7` em `G` → `VLAN_SEGURANGA`). Por isso, `validate_vlan_name` permite `Ç`, e `switch_client.py` valida antes de salvar para acusar a divergência caso o switch não preserve caracteres não-ASCII, enquanto `desired_config.json` usa `VLAN_SEGURANCA` para refletir o padrão máximo aceito pelo equipamento real.
-- **Idempotência e ordem segura:** alterações verificam o estado atual antes de escrever (aplicando apenas diferenças necessárias), validam `running-config`/`show vlan brief` **antes** de chamar `save_config()`, verificam erros textuais do `write memory` e confirmam a gravação no `startup-config`.
-- **Autenticação SSH determinística:** o cliente define `allow_agent=False` e `use_keys=False` por padrão para evitar que chaves locais do `ssh-agent` esgotem o limite de 3 tentativas de autenticação do IOS-XE antes da senha configurada, além de suportar `SSH_STRICT_HOST_KEY` / `SSH_KNOWN_HOSTS`.
-- **Sanitização de segredos:** previews e downloads na interface web mascaram linhas de `secret`/`password` por padrão e erros de webhook ocultam a URL/token do destino.
+- **Separação entre `running-config`/`startup-config` e `vlan.dat`:** em imagens Cisco IOS/IOL com VTP em modo `Server`, o banco de VLANs reside em `vlan.dat` (no diretório do nó IOL) e não aparece completo dentro do `startup-config`. A confirmação do bloco `interface` no `startup-config` prova apenas a associação da porta, não a persistência integral de `vlan.dat`; por isso, os métodos de VLAN distinguem explicitamente `saved_startup` vs `persisted` / `persistence_status` (`parcial_startup_confirmado_vlan_dat_nao_verificado`, `divergente`, `nao_verificada`), e cada backup gera um `.manifest.json` com SHA-256 calculado sobre o arquivo efetivamente publicado/salvo e snapshot de `show vlan brief`.
+- **Capacidade de NVRAM no GNS3 (`IOU1`):** o padrão de `128 KB` de NVRAM do nó IOL usado no laboratório mostrou-se insuficiente para o GNS3 reinjetar a `startup-config` junto com a chave privada RSA-3072 ao reiniciar (`NVRAM size too small`); após ajuste para `512 KB` no nó do GNS3 e execução de `write memory` antes de `stop`/`start`, a recuperação no reinício ocorreu de forma íntegra.
+- **Limitação empírica do caractere `Ç` restrita à imagem testada (Cisco IOL/IOS-XE `26.02.1`):** testes reais na imagem `x86_64_crb_linux_l2-adventerprisek9-ms` comprovaram que Python/Netmiko enviam UTF-8 corretamente, mas o parser CLI dessa imagem específica rejeita `Ç` em UTF-8 emitindo `\x07` (`BEL`) e gravando `VLAN_SEGURANCA` (e em Latin-1 aplica máscara de 7 bits convertendo `0xC7` em `G` → `VLAN_SEGURANGA`). Essa conclusão refere-se exclusivamente à imagem homologada no laboratório (não é extrapolada para todas as versões de IOS-XE). O aplicativo mantém suporte a `Ç` em `validate_vlan_name` e acusa divergência antes de salvar caso o switch não preserve caracteres não-ASCII, enquanto `desired_config.json` usa `VLAN_SEGURANCA` para refletir o padrão máximo aceito pelo equipamento real.
+- **Concorrência e escopo de lock:** a automação utiliza lock por arquivo com `fcntl.flock` entre processos na mesma máquina (em sistemas POSIX/macOS/Linux) e escritas atômicas no arquivo de padrão desejado. Esse mecanismo coordena requisições concorrentes desta aplicação no host, mas não bloqueia alterações simultâneas feitas diretamente por outro administrador na CLI/console do switch; em produção multi-host seria necessário lock distribuído.
+- **Segurança operacional e TFTP:** manter `.env` com `chmod 600`, preferir `--server.address 127.0.0.1` no Streamlit, habilitar `SSH_STRICT_HOST_KEY=true` + `SSH_KNOWN_HOSTS` fora de laboratório isolado, restringir o uso de TFTP (protocolo sem criptografia/autenticação) à rede local de gerência e mascarar segredos por padrão na visualização/exportação de backups.
+- **Autenticação SSH determinística:** o cliente define `allow_agent=False` e `use_keys=False` por padrão para evitar que chaves locais do `ssh-agent` esgotem o limite de 3 tentativas de autenticação do IOS-XE antes da senha configurada.
 
 ---
 
 ## Evidências e Homologação Real no GNS3
 
-- **Testes automatizados atuais:** **33 testes unitários e de regressão** (`pytest -v` aprovando 33/33, com mocks para fluxo de escrita/interface e sockets UDP locais para TFTP/VPN).
-- **Homologação real pós-revisão no switch `SWITCH_AUTOMACAO` (GNS3):**
-  - VLAN `10` atualizada para `VLAN_DADOS` (`Et0/1`) e persistida; VLAN `20` (`VLAN_VOZ`, `Et0/2`) e VLAN `99` (`GERENCIA`, `Et0/0`) preservadas; VLAN `50` mantida como `VLAN_SEGURANCA` (`Et0/3`) após comprovação empírica da limitação de 7 bits do IOS-XE para `Ç` (bloqueio seguro antes do `save_config()` confirmado ao tentar `VLAN_SEGURANÇA`).
-  - Idempotência comprovada em segunda execução para hostname e VLANs (`changed=False`, `persisted=True`).
-  - Persistência física comprovada após reinício completo (`stop` → `start` com NVRAM de `512 KB`) do nó `IOU1` no GNS3: `validate_compliance` retornou `compliant=True` (`SWITCH_AUTOMACAO`, `VLAN_DADOS`, `VLAN_VOZ`, `VLAN_SEGURANCA`, `GERENCIA`), além de leitura de `vlan.dat-00001`.
-  - Interface Streamlit validada com resposta HTTP `200` e geração do backup/manifesto pós-homologação (`backups/evidencia_04_SWITCH_AUTOMACAO_pos_homologacao.cfg` e `.manifest.json`) e trilha de logs em `logs/evidencia_automacao.log` / `logs/evidencia_eventos.jsonl`.
+- **Testes automatizados atuais:** **42 testes unitários e de regressão** (`pytest -v` aprovando 42/42 na release de estabilização `v1.2.1`, cobrindo integridade de manifesto/backup, persistência divergente/parcial, comparação exata VLAN/interface, leituras truncadas, IDs fracionários, invalidação de conformidade na UI, timestamp com fuso local, rollback FortiGate e commit PAN-OS, usando mocks e sockets UDP locais).
+- **Homologação real realizada anteriormente (`v1.2.0`) no switch `SWITCH_AUTOMACAO` (GNS3):**
+  - VLAN `10` atualizada para `VLAN_DADOS` (`Et0/1`); VLAN `20` (`VLAN_VOZ`, `Et0/2`) e VLAN `99` (`GERENCIA`, `Et0/0`) preservadas; VLAN `50` mantida como `VLAN_SEGURANCA` (`Et0/3`) após comprovação empírica da limitação de 7 bits da imagem `26.02.1` para `Ç`.
+  - Persistência física verificada após reinício completo (`stop` → `start` com NVRAM de `512 KB`) do nó `IOU1` no GNS3 (`validate_compliance` retornou `compliant=True`, além de presença de `vlan.dat-00001`).
+  - Backup sanitizado publicado e manifesto validado (`backups/evidencia_04_SWITCH_AUTOMACAO_pos_homologacao.cfg` + `.manifest.json` com hash/tamanho exatos sobre os bytes sanitizados e separação de `source_raw_metadata`).
 - **Evidências históricas preservadas:** as capturas `01`–`17` em `docs/` e os arquivos `evidencia_01`–`03` em `backups/` registram a etapa inicial do laboratório antes da revisão técnica.
-- **Pendência opcional (Parte 2):** os exemplos de VPN IPSec (`docs/vpn-exemplos/`) permanecem documentados como referência não homologada em instâncias reais de FortiGate e Palo Alto.
+
+### Evidências Pendentes para Homologação Definitiva (`v1.2.1`)
+
+Após atualizar o servidor Streamlit com a versão `v1.2.1` e validar no switch real `SWITCH_AUTOMACAO` no GNS3 (somente após aprovação final da branch), capturar e anexar:
+1. Captura do painel conectado ao `SWITCH_AUTOMACAO` exibindo o horário local correto da última consulta (`dd/mm HH:MM:SS`).
+2. Captura da aba **Validar Conformidade** com `compliant=True` e, em seguida, após edição de campo exibindo a invalidação automática do resultado anterior.
+3. Captura da aba **Alterar Hostname** ou **Gerenciar VLANs** mostrando execução idempotente com distinção clara de `persistence_status`.
+4. Execução de backup manual + conferência da integridade par `.cfg` / `.manifest.json` recém-gerados e leitura pós-reinício (`stop` → `start`) do nó `IOU1`.
+5. Capturas opcionais da Parte 2 (somente caso a VPN IPSec seja simulada posteriormente em laboratório FortiGate + Palo Alto).
 
 ---
 

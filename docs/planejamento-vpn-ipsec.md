@@ -120,7 +120,9 @@ Modelo **Route-Based VPN** com sub-rede ponto a ponto dedicada **`169.255.1.0/30
 - **Liveness IKEv2 vs. DPD e unidades de lifetime:**
   - FortiOS configura lifetime em segundos (`86400`/`3600`) e DPD (`on-idle`, `retryinterval`, `retrycount`); PAN-OS usa horas (`24`/`1`) e IKEv2 Liveness Check (`interval`). A automação deve normalizar esses valores a partir de uma única especificação.
 - **Ordem de NAT e Zonas no PAN-OS:**
-  - Sem zona dedicada (`VPN-ZONE`) vinculada ao `tunnel.1` e sem regra explícita de **No-NAT** acima do NAT de saída internet, o túnel pode subir na Phase 1/2 sem encaminhar tráfego útil.
+  - Sem zona dedicada (`VPN-ZONE`) vinculada ao `tunnel.1` e sem regra explícita de **No-NAT** posicionada **acima** das regras genéricas de NAT de saída para a internet (`TRUST -> UNTRUST`), o túnel pode subir na Phase 1/2 sem encaminhar tráfego útil (porque pacotes da LAN sofrem SNAT antes de atingir os seletores IPSec). Note que o efeito prático depende exclusivamente da ordem de avaliação na tabela NAT do *Virtual System*.
+- **Diferenciação explícita do resultado de commit no PAN-OS:**
+  - A automação deve diferenciar: (a) commit solicitado, (b) `<job>ID</job>` enfileirado (com polling via `<show><jobs><id>ID</id></jobs></show>` até `status == "FIN"`), (c) conclusão com sucesso (`result == "OK"`), (d) falha (`result != "OK"`), (e) resposta legítima sem alterações pendentes (`"There are no changes to commit"` -> `NO_CHANGES`) e (f) resposta inesperada sem `<job>ID</job>`, que deve gerar erro explícito em vez de ser tratada como sucesso.
 - **Idempotência de rotas e políticas CLI vs. API:**
   - Em CLI FortiOS, `edit 0` cria uma nova entrada toda vez que roda; na automação via REST API, objetos, rotas e políticas devem ser indexados por chave/nome único e consultados previamente (`GET` → `PUT` ou `POST`).
 
@@ -140,8 +142,8 @@ Modelo **Route-Based VPN** com sub-rede ponto a ponto dedicada **`169.255.1.0/30
 
 ### 7.2 Rollback Seletivo (Sem Afetar Mudanças Concorrentes)
 
-- **Antes de alterar:** o script registra um inventário explícito dos objetos que esta execução vai criar (`created_objects`) e tira snapshot prévio.
-- **Falha no PAN-OS antes do commit (ou falha no próprio commit):** executar `<revert-config/>` apenas para a sessão/admin corrente (ou descartar apenas a *candidate config* pendente se não houver alterações concorrentes travadas por outro operador), e **remover seletivamente** no FortiGate somente os objetos listados em `created_objects` (na ordem inversa: políticas → rota → phase2 → phase1 → objetos), preservando o restante da configuração.
+- **Antes de alterar:** o script registra um inventário explícito em memória dos objetos criados (`created_objects`), adicionando **cada recurso imediatamente após sua criação na API** — inclusive antes das etapas seguintes da mesma função (ex.: Phase 1 já registrada antes de tentar criar Phase 2).
+- **Falha no PAN-OS antes do commit (ou falha parcial no próprio FortiGate/PAN-OS):** se houver objetos criados no FortiGate (`created_objects` não vazio), iniciar rollback seletivo na ordem inversa (`políticas → rota → phase2 → phase1 → objetos`), diferenciando explicitamente nos alertas entre **rollback não aplicável**, **rollback iniciado**, **rollback concluído** e **rollback parcial/falhou**. No PAN-OS, executar `<revert-config/>` apenas em janela controlada ou restrito ao escopo da sessão/alteração, uma vez que alterações na *candidate config* podem coexistir com edições pendentes de outros administradores.
 - **Falha após commit no PAN-OS (ex.: túnel não subiu ou teste LAN↔LAN falhou):** remover seletivamente os objetos criados nos dois lados (ou restaurar snapshot em janela exclusiva de manutenção, executando novo commit no PAN-OS e validando o estado final) e disparar alerta crítico correlacionado pelo ID da execução.
 
 ### 7.3 Geração de Alertas

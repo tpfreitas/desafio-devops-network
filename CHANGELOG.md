@@ -2,6 +2,22 @@
 
 Todas as alterações relevantes deste projeto estão registradas neste arquivo.
 
+## [1.2.1] - 2026-12-11
+
+### Corrigido
+- **R01 — Integridade do backup publicado:** manifesto `backups/evidencia_04_SWITCH_AUTOMACAO_pos_homologacao.manifest.json` corrigido com `sha256` e `size_bytes` (`5061`) dos bytes finais sanitizados (`"sanitized": true`), separando os dados originais pré-sanitização em `source_raw_metadata`; `src/switch_client.py` passa a registrar `"sanitized": False` nos manifestos brutos locais e `src/validators.py` implementa `verify_backup_manifest_pair`.
+- **R02 — Persistência real em caminhos idempotentes e VLANs:** `src/switch_client.py` e `src/app.py` distinguem `operational_compliant`, `changed`, `saved_startup`, `persisted` e `persistence_status` (`confirmada`, `divergente`, `nao_verificada`, `parcial_startup_confirmado_vlan_dat_nao_verificado`), consultando `startup-config` no caminho idempotente sem gravações redundantes e sem afirmar persistência integral de `vlan.dat` apenas pelo `startup-config`.
+- **R03 — Comparação exata de VLAN e interface:** `check_interface_vlan_in_config` interpreta blocos por interface e corresponde o inteiro exato da VLAN, impedindo que `VLAN 100` ou outra interface satisfaçam `VLAN 10`.
+- **R04 — Proteção contra leituras truncadas:** `parse_vlan_brief`, `check_vlan_table_completeness` e a segunda consulta `show vlan id <id>` (`parse_vlan_id_not_found`) impedem que respostas parciais/vazias confirmem remoção de VLAN ou disparem `write memory`.
+- **R05 — Invalidação automática de conformidade na UI:** `src/app.py` invalida imediatamente resultados verdes anteriores ao editar hostname, tabela de VLANs, checkbox de VLANs extras, equipamento ou `desired_config.json`.
+- **R06 — Validação estrita de IDs de VLAN:** `parse_strict_vlan_id` rejeita floats fracionários (`10.9`, `10.1`), booleanos, nulos e strings inválidas antes de conversão inteira.
+- **R07 & R13 — Exemplos VPN FortiGate e PAN-OS:** `docs/vpn-exemplos/vpn_automation_example.py` registra objetos criados imediatamente no FortiGate para viabilizar rollback seletivo se a Phase 2 falhar, informa status real do rollback nos alertas e diferencia commit PAN-OS sem alterações (`NO_CHANGES`) de resposta inesperada sem `<job>ID</job>` (erro explícito).
+- **R10 — Timestamp local legível:** `format_timestamp_local` substitui `[-8:]` por formatação ISO-8601 com fuso horário local (`%d/%m %H:%M:%S`).
+- **R08, R09, R11, R12, R14 — Lock POSIX, documentação e evidências:** adotado `fcntl.flock` entre processos, limpeza atômica de backups em falha, revisão técnica de precisão no `README.md` e `docs/planejamento-vpn-ipsec.md`, instruções corretas de inicialização do Streamlit e plano de evidências para homologação definitiva.
+
+### Adicionado
+- 9 testes de regressão cobrindo `R01`–`R07`, `R10` e `R13`, elevando a suíte para **42 testes** em `pytest -v`.
+
 ## [1.2.0] - 2026-12-11
 
 ### Corrigido
