@@ -10,6 +10,7 @@ Todas as alterações relevantes deste projeto estão registradas neste arquivo.
 ### Adicionado
 - Exemplos de configuração para FortiGate e Palo Alto e scripts de automação/teste de conectividade do túnel em `docs/vpn-exemplos/`.
 - Testes unitários dos scripts de exemplo da VPN (`tests/test_vpn_examples.py`).
+- Evidências reais sanitizadas em `backups/` e `logs/` registrando o ciclo completo de remoção e reinclusão da VLAN 50 no `SWITCH_AUTOMACAO`.
 
 ## [1.0.0] - 2026-12-10
 

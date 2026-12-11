@@ -116,7 +116,7 @@ Durante a validação integrada contra o switch Cisco no GNS3:
 - Bloqueio validado ao tentar remover a VLAN `99` (`GERENCIA`), registrando alerta `WARNING` no log de auditoria.
 - Suíte com 14 testes unitários (`pytest -v`) executada com 100% de aprovação.
 
-As capturas de tela da topologia no GNS3, terminal do switch e telas da aplicação estão disponíveis na pasta `docs/` (arquivos `01` a `17`).
+As capturas de tela da topologia no GNS3, terminal do switch e telas da aplicação estão disponíveis na pasta `docs/` (arquivos `01` a `17`). Os arquivos de referência gerados pelas execuções reais no switch (com credenciais sanitizadas) também estão disponíveis em `backups/` (`evidencia_*.cfg`) e `logs/` (`evidencia_automacao.log` e `evidencia_eventos.jsonl`).
 
 ---
 
