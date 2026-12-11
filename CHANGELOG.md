@@ -2,7 +2,7 @@
 
 Todas as alterações relevantes deste projeto estão registradas neste arquivo.
 
-## [Unreleased] - Branch `fix/technical-review`
+## [1.2.0] - 2026-12-11
 
 ### Corrigido
 - `desired_config.json`: ajustado padrão esperado para `VLAN_DADOS` (VLAN 10), `VLAN_VOZ` (VLAN 20) e `VLAN_SEGURANCA` (VLAN 50, após prova empírica no GNS3 de que o Cisco IOS-XE 26.02.1 aceita apenas ASCII de 7 bits e rejeita `Ç`), mantendo `SWITCH_AUTOMACAO` e VLAN `99` (`GERENCIA`).
