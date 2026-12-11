@@ -237,3 +237,5 @@ Configuration Revision            : 11
 ## Controle de Versões e CI
 
 O repositório utiliza commits semânticos (`feat:`, `fix:`, `docs:`, `test:`, `ci:`, `chore:`), histórico de versões em [CHANGELOG.md](CHANGELOG.md), tags anotadas (`v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.2.1`, `v1.2.2`) e integração contínua via GitHub Actions em [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
+[Ver captura final da CLI Cisco com as VLANs e o hostname salvo](docs/24-validacao-final-cli-cisco.png)
