@@ -110,6 +110,22 @@ def test_r07_rollback_fortigate_aciona_reversao_se_phase2_falhar_e_registra_stat
     assert any(lvl == "WARNING" and "iniciado" in msg for lvl, msg in alerts)
     assert any(lvl == "ERROR" and "rollback concluido" in msg for lvl, msg in alerts)
 
+    # Tambem testa rollback_fortigate quando apenas parte dos objetos e revertida
+    def fake_fg_partial_rollback(method, url, token, payload=None):
+        if method == "DELETE" and "phase1-interface" in url:
+            raise RuntimeError("Erro ao remover phase1")
+        return {"status": "success"}
+
+    monkeypatch.setattr(mod, "_fg_request", fake_fg_partial_rollback)
+    rb_partial = mod.rollback_fortigate(
+        "203.0.113.10",
+        "fake-token",
+        [("vpn.ipsec/phase1-interface", "VPN-1"), ("vpn.ipsec/phase2-interface", "VPN-1-P2")],
+    )
+    assert rb_partial["status"] == "parcial"
+    assert len(rb_partial["reverted"]) == 1
+    assert len(rb_partial["failed"]) == 1
+
 
 def test_r13_paloalto_commit_sem_alteracoes_vs_inesperado_sem_job(monkeypatch):
     mod = _load_module("docs/vpn-exemplos/vpn_automation_example.py", "vpn_auto")

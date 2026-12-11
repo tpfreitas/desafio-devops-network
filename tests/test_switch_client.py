@@ -366,22 +366,36 @@ def test_r02_idempotencia_diferencia_persistencia_divergente_e_nao_comprovada(is
     assert res_vlan["persisted"] is False
     assert res_vlan["persistence_status"] == "parcial_startup_confirmado_vlan_dat_nao_verificado"
 
-    # Caso 3: VLAN ativa conforme mas startup-config ilegivel/vazio -> nao_verificada
+    # Caso 3: VLAN ativa conforme (sem interface) -> vlan.dat nao verificavel via startup-config
     conn_vlan_unverified = FakeNetmikoConn(
         responses={
             "show running-config | include ^hostname": "hostname SWITCH_AUTOMACAO",
             "show vlan brief": vlan_50,
             "show ip interface brief": INT_BRIEF_BASE,
-            "show startup-config | section interface Ethernet0/3": "",
-            "show startup-config": "",
         }
     )
     monkeypatch.setattr(switch_client, "ConnectHandler", lambda **kw: conn_vlan_unverified)
-    res_unverified = client.configure_vlan(50, "VLAN_SEGURANCA", interface="Ethernet0/3")
+    res_unverified = client.configure_vlan(50, "VLAN_SEGURANCA")
     assert res_unverified["changed"] is False
     assert res_unverified["operational_compliant"] is True
     assert res_unverified["persisted"] is False
     assert res_unverified["persistence_status"] == "nao_verificada"
+
+    # Caso 4: VLAN+porta ativa conforme, mas startup-config da porta ausente/divergente -> divergente
+    conn_vlan_div = FakeNetmikoConn(
+        responses={
+            "show running-config | include ^hostname": "hostname SWITCH_AUTOMACAO",
+            "show vlan brief": vlan_50,
+            "show ip interface brief": INT_BRIEF_BASE,
+            "show startup-config | section interface Ethernet0/3": "interface Ethernet0/3\n switchport access vlan 10",
+        }
+    )
+    monkeypatch.setattr(switch_client, "ConnectHandler", lambda **kw: conn_vlan_div)
+    res_div = client.configure_vlan(50, "VLAN_SEGURANCA", interface="Ethernet0/3")
+    assert res_div["changed"] is False
+    assert res_div["operational_compliant"] is True
+    assert res_div["persisted"] is False
+    assert res_div["persistence_status"] == "divergente"
 
 
 def test_r03_comparacao_exata_rejeita_vlan_100_e_interface_errada(isolated_client, monkeypatch):
